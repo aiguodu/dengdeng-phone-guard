@@ -2,7 +2,9 @@ package cn.aidengdeng.xbapp.service;
 
 import android.accessibilityservice.AccessibilityService;
 import android.app.KeyguardManager;
+import android.app.admin.DevicePolicyManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -49,6 +51,7 @@ import java.util.concurrent.Executors;
 import cn.aidengdeng.xbapp.api.ApiClient;
 import cn.aidengdeng.xbapp.api.SessionManager;
 import cn.aidengdeng.xbapp.helper.HyperOsAdaptationHelper;
+import cn.aidengdeng.xbapp.receiver.GuardDeviceAdminReceiver;
 import cn.aidengdeng.xbapp.tracker.UsageTracker;
 
 /**
@@ -159,6 +162,28 @@ public class AppControlAccessibilityService extends AccessibilityService {
             "com.samsung.android.sm_cn"
     ));
 
+    private static final Set<String> BLOCKED_OVER_KEYGUARD_PACKAGES = new HashSet<>(Arrays.asList(
+            "com.android.camera",
+            "com.miui.camera",
+            "com.huawei.camera",
+            "com.hihonor.camera",
+            "com.oplus.camera",
+            "com.oppo.camera",
+            "com.oneplus.camera",
+            "com.vivo.camera",
+            "com.sec.android.app.camera",
+            "com.google.android.GoogleCamera",
+            "com.meizu.media.camera",
+            "org.codeaurora.snapcam",
+            "com.miui.gallery",
+            "com.android.gallery3d",
+            "com.google.android.apps.photos",
+            "com.huawei.photos",
+            "com.coloros.gallery3d",
+            "com.vivo.gallery",
+            "com.sec.android.gallery3d"
+    ));
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -231,6 +256,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
     private volatile long dialerLaunchGraceUntilElapsedMs = 0L;
     private long lastHomeActionElapsedMs = 0L;
     private long lastShadeDismissElapsedMs = 0L;
+    private long lastKeyguardCameraKickElapsedMs = 0L;
     private long lastBlockedCountElapsedMs = 0L;
     private String lastBlockedCountPkg = "";
     private int smsCountdownSec = 0;
@@ -307,6 +333,13 @@ public class AppControlAccessibilityService extends AccessibilityService {
                     // Never cover Android system lock screen or under-display fingerprint sensor
                     if (isOverlayShowing) {
                         removeOverlay();
+                    }
+                    if (interactive && isSystemKeyguardLocked()
+                            && session != null && session.isLoggedIn() && session.isLocked()) {
+                        String bypassPkg = findKeyguardBypassAppInWindows();
+                        if (!TextUtils.isEmpty(bypassPkg)) {
+                            kickKeyguardBypassApp(bypassPkg);
+                        }
                     }
                     if (usageTracker != null && !"com.android.systemui".equals(currentForegroundPkg)) {
                         currentForegroundPkg = "com.android.systemui";
@@ -420,12 +453,20 @@ public class AppControlAccessibilityService extends AccessibilityService {
         // Catch floating dialog window appearances (e.g., com.miui.home uninstall bottom sheet)
         // where TYPE_WINDOWS_CHANGED may carry a null packageName
         if (pkgCs == null || pkgCs.length() == 0) {
+            if (isSystemKeyguardLocked()) {
+                if (session != null && session.isLoggedIn() && session.isLocked()) {
+                    String bypassPkg = findKeyguardBypassAppInWindows();
+                    if (!TextUtils.isEmpty(bypassPkg)) {
+                        kickKeyguardBypassApp(bypassPkg);
+                    }
+                }
+                return;
+            }
             if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
                     && !isOverlayShowing
                     && SystemClock.elapsedRealtime() - tamperDismissedElapsedMs >= 1500L
                     && session != null && session.isLoggedIn()
                     && !session.hasActiveParentSettingsPass()
-                    && !isSystemKeyguardLocked()
                     && (GUARDED_SETTINGS_PACKAGES.contains(currentForegroundPkg)
                     || isLauncherPackage(currentForegroundPkg))) {
                 scheduleThrottledTamperCheck(currentForegroundPkg);
@@ -436,8 +477,14 @@ public class AppControlAccessibilityService extends AccessibilityService {
 
         // First-line package filter for high-frequency TYPE_WINDOW_CONTENT_CHANGED
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (isSystemKeyguardLocked()) {
+                if (session != null && session.isLoggedIn() && session.isLocked() && isKeyguardBypassApp(pkg)) {
+                    kickKeyguardBypassApp(pkg);
+                }
+                return;
+            }
             if ("com.android.systemui".equals(pkg)) {
-                if (!isSystemKeyguardLocked() && !isPhoneRinging() && isStrictLockOverlayActive()) {
+                if (!isPhoneRinging() && isStrictLockOverlayActive()) {
                     dismissNotificationShadeDebounced();
                 }
                 return;
@@ -448,7 +495,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
             if (!isOverlayShowing
                     && SystemClock.elapsedRealtime() - tamperDismissedElapsedMs >= 1500L
                     && session != null && session.isLoggedIn()
-                    && !session.hasActiveParentSettingsPass() && !isSystemKeyguardLocked()) {
+                    && !session.hasActiveParentSettingsPass()) {
                 String cls = event.getClassName() != null ? event.getClassName().toString() : "";
                 String evText = extractEventText(event);
                 String fastReason = detectEventLevelTamperReason(pkg, cls, evText);
@@ -466,9 +513,13 @@ public class AppControlAccessibilityService extends AccessibilityService {
             return;
         }
 
-        // Do not show overlay or dismiss SystemUI while on Android system lock screen (fingerprint/PIN unlock)
+        // Do not show overlay or dismiss SystemUI while on Android system lock screen (fingerprint/PIN unlock),
+        // EXCEPT actively kick out Camera / Gallery launched over lock screen while parent lock is active.
         if (isSystemKeyguardLocked()) {
             removeOverlay();
+            if (session != null && session.isLoggedIn() && session.isLocked() && isKeyguardBypassApp(pkg)) {
+                kickKeyguardBypassApp(pkg);
+            }
             return;
         }
 
@@ -616,6 +667,106 @@ public class AppControlAccessibilityService extends AccessibilityService {
         return session != null && session.isLoggedIn() && session.isLocked();
     }
 
+    private boolean isKeyguardBypassApp(String pkg) {
+        if (TextUtils.isEmpty(pkg) || getPackageName().equals(pkg)
+                || "com.android.systemui".equals(pkg) || isEmergencyExempt(pkg)) {
+            return false;
+        }
+        if (BLOCKED_OVER_KEYGUARD_PACKAGES.contains(pkg)) {
+            return true;
+        }
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        return lower.contains("camera") || lower.contains("gallery");
+    }
+
+    private String findKeyguardBypassAppInWindows() {
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (int i = windows.size() - 1; i >= 0; i--) {
+                    AccessibilityWindowInfo win = windows.get(i);
+                    if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = null;
+                    try {
+                        root = win.getRoot();
+                        if (root != null && root.getPackageName() != null) {
+                            String winPkg = root.getPackageName().toString();
+                            if (isKeyguardBypassApp(winPkg)) {
+                                return winPkg;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (root != null) {
+                            try {
+                                root.recycle();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        AccessibilityNodeInfo active = null;
+        try {
+            active = getRootInActiveWindow();
+            if (active != null && active.getPackageName() != null) {
+                String activePkg = active.getPackageName().toString();
+                if (isKeyguardBypassApp(activePkg)) {
+                    return activePkg;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (active != null) {
+                try {
+                    active.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private void kickKeyguardBypassApp(final String pkg) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastKeyguardCameraKickElapsedMs < 600L) {
+            return;
+        }
+        lastKeyguardCameraKickElapsedMs = now;
+        recordBlockedSafely(pkg);
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        performGlobalAction(GLOBAL_ACTION_HOME);
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (session == null || !session.isLoggedIn() || !session.isLocked()) {
+                    return;
+                }
+                if (!isSystemKeyguardLocked()) {
+                    return;
+                }
+                String stillBypassing = findKeyguardBypassAppInWindows();
+                if (!TextUtils.isEmpty(stillBypassing)) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+                    } else {
+                        try {
+                            DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+                            if (dpm != null && HyperOsAdaptationHelper.isDeviceAdminActive(AppControlAccessibilityService.this)) {
+                                dpm.lockNow();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        }, 220L);
+    }
+
     private int getEffectiveTodaySeconds() {
         int localSec = usageTracker != null ? usageTracker.getTodayTotalSeconds() : 0;
         int serverSec = session != null ? session.getServerTodayTotalSeconds() : 0;
@@ -685,6 +836,9 @@ public class AppControlAccessibilityService extends AccessibilityService {
 
             if (!TextUtils.isEmpty(pkg) && !LAUNCHER_PACKAGES.contains(pkg) && !getPackageName().equals(pkg)) {
                 recordBlockedSafely(pkg);
+                if (isKeyguardBypassApp(pkg)) {
+                    performGlobalAction(GLOBAL_ACTION_BACK);
+                }
                 sendHomeDebounced();
             }
             showOrUpdateOverlay(OverlayMode.GLOBAL_LOCK, title, reason, todaySeconds, dailyLimitMin, "");
@@ -914,6 +1068,23 @@ public class AppControlAccessibilityService extends AccessibilityService {
                     && evNorm.contains("设备管理应用") && evNorm.contains("登登"))) {
                 return "检测到正在尝试停用「设备管理应用」保护，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
             }
+            if (HyperOsAdaptationHelper.isUsageStatsGranted(this)
+                    && (clsLower.contains("usageaccess") || clsLower.contains("usagestats")
+                    || evNorm.contains("使用情况访问") || evNorm.contains("允许访问使用记录")
+                    || evNorm.contains("有权查看使用情况") || evNorm.contains("查看应用使用情况"))) {
+                return "检测到正在进入「使用情况访问权限」页，为防止关闭时长上报，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
+            if (HyperOsAdaptationHelper.isAutostartAndBatteryReady(this)
+                    && (clsLower.contains("autostart") || clsLower.contains("startupapp")
+                    || clsLower.contains("startupnormalapp"))) {
+                return "检测到正在进入「自启动管理」页，为防止关闭后台守护，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
+            if (HyperOsAdaptationHelper.isOverlayAndPopupReady(this)
+                    && (clsLower.contains("drawoverlay") || clsLower.contains("overlay")
+                    || clsLower.contains("permissionseditor"))
+                    && (evNorm.contains("登登") || evLower.contains("xbapp"))) {
+                return "检测到正在修改「登登自律管控」悬浮窗或后台弹出权限，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
         }
 
         // 2) Launcher desktop uninstall bottom sheet / shortcut menu
@@ -1001,7 +1172,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
     private String inspectWindowNodeTree(String pkg, boolean isLauncherPkg, AccessibilityNodeInfo root) {
         StringBuilder sb = new StringBuilder();
         int[] count = new int[]{0};
-        collectNodeTexts(root, sb, count, 120);
+        collectNodeTexts(root, sb, count, 260);
         String text = sb.toString().toLowerCase();
         if (TextUtils.isEmpty(text)) {
             return null;
@@ -1075,6 +1246,14 @@ public class AppControlAccessibilityService extends AccessibilityService {
         }
 
         if ("com.android.settings".equals(pkg) || "com.xiaomi.misettings".equals(pkg)) {
+            if (HyperOsAdaptationHelper.isUsageStatsGranted(this)
+                    && (text.contains("允许访问使用记录")
+                    || text.contains("授予使用情况访问权限")
+                    || text.contains("有权查看使用情况")
+                    || text.contains("使用情况访问权限")
+                    || text.contains("查看应用使用情况"))) {
+                return "检测到正在进入「使用情况访问权限」页，为防止关闭时长上报，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
             boolean isDateTimeDetailPage = text.contains("自动设置时间")
                     || text.contains("使用网络提供的时间")
                     || text.contains("自动确定日期和时间")
@@ -1222,6 +1401,10 @@ public class AppControlAccessibilityService extends AccessibilityService {
                     PixelFormat.TRANSLUCENT
             );
             overlayParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                overlayParams.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
             try {
                 windowManager.addView(overlayView, overlayParams);
                 isOverlayShowing = true;

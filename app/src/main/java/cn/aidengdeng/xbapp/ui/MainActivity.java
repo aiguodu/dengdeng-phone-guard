@@ -213,6 +213,13 @@ public class MainActivity extends Activity {
         findViewById(R.id.btnSettingsUrl).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isAccessibilityEnabled(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "🔒 守护生效中，修改服务器配置请先点击「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 showServerUrlDialog();
             }
         });
@@ -266,6 +273,13 @@ public class MainActivity extends Activity {
         btnPermUsage.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isUsageStatsGranted(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "🔒 应用使用情况访问已授权保护中；如需修改请先点击上方「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 HyperOsAdaptationHelper.openUsageStatsSettings(MainActivity.this);
             }
         });
@@ -273,6 +287,13 @@ public class MainActivity extends Activity {
         btnPermOverlay.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isOverlayAndPopupReady(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "🔒 悬浮窗与后台弹出已就绪保护中；如需修改请先点击上方「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 HyperOsAdaptationHelper.openOverlayAndPopupSettings(MainActivity.this);
             }
         });
@@ -280,6 +301,13 @@ public class MainActivity extends Activity {
         btnPermAutostart.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isAutostartAndBatteryReady(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "🔒 自启动与省电策略已配置保护中；如需修改请先点击上方「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 showAutostartGuideAndOpen();
             }
         });
@@ -445,7 +473,7 @@ public class MainActivity extends Activity {
         if (granted) {
             statusTv.setText("✅ " + okText);
             statusTv.setTextColor(Color.parseColor("#16A34A"));
-            actionBtn.setText("已就绪");
+            actionBtn.setText(session.hasActiveParentSettingsPass() ? "可修改" : "🔒 已就绪");
         } else {
             statusTv.setText("⚠️ " + missingText);
             statusTv.setTextColor(Color.parseColor("#DC2626"));
@@ -527,12 +555,14 @@ public class MainActivity extends Activity {
     }
 
     private void showAutostartGuideAndOpen() {
-        if (!HyperOsAdaptationHelper.isIgnoringBatteryOptimizations(this)) {
+        final boolean batteryAlreadyIgnored = HyperOsAdaptationHelper.isIgnoringBatteryOptimizations(this);
+        if (!batteryAlreadyIgnored) {
             HyperOsAdaptationHelper.openBatteryOptimizationRequest(this);
             return;
         }
+        final boolean allowEditBattery = session.hasActiveParentSettingsPass();
         if (BuildConfig.IS_UNIVERSAL_EDITION) {
-            new AlertDialog.Builder(this)
+            AlertDialog.Builder builder = new AlertDialog.Builder(this)
                     .setTitle(HyperOsAdaptationHelper.getOemKeepaliveGuideTitle())
                     .setMessage(HyperOsAdaptationHelper.getOemKeepaliveGuideMessage())
                     .setPositiveButton("打开后台自启动管理", new DialogInterface.OnClickListener() {
@@ -542,17 +572,19 @@ public class MainActivity extends Activity {
                             renderPermissionStatuses();
                         }
                     })
-                    .setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialog, int which) {
-                            HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
-                        }
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
+                    .setNegativeButton("取消", null);
+            if (allowEditBattery) {
+                builder.setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
+                    }
+                });
+            }
+            builder.show();
             return;
         }
-        new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle("HyperOS 1.0 自启动与省电配置")
                 .setMessage("小米 10 (umi) 建议同时打开「自启动」开关，并将省电策略设为「无限制」，确保守护服务不被系统清理。")
                 .setPositiveButton("打开自启动管理", new DialogInterface.OnClickListener() {
@@ -562,14 +594,16 @@ public class MainActivity extends Activity {
                         renderPermissionStatuses();
                     }
                 })
-                .setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                .setNegativeButton("取消", null);
+        if (allowEditBattery) {
+            builder.setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
+                }
+            });
+        }
+        builder.show();
     }
 
     private void showServerUrlDialog() {

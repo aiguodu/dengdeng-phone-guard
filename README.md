@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero 3rd-Party SDK](https://img.shields.io/badge/Dependencies-Zero%203rd--Party%20SDK-brightgreen.svg)](app/build.gradle)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-3DDC84.svg)](app/build.gradle)
-[![Release](https://img.shields.io/badge/Release-v1.5.2-orange.svg)](https://github.com/aiguodu/dengdeng-phone-guard/releases)
+[![Release](https://img.shields.io/badge/Release-v1.5.3-orange.svg)](https://github.com/aiguodu/dengdeng-phone-guard/releases)
 
 [免费自助注册](https://b.aidengdeng.cn/register) · [下载安装包 (Releases)](https://github.com/aiguodu/dengdeng-phone-guard/releases) · [功能截图](#-产品界面与核心体验) · [快速上手](#-五分钟快速上手指南) · [高权限代码审计](#-高权限代码审计指南写给开发者与高级用户)
 
@@ -86,13 +86,13 @@
 - **家长/个人免费自助注册与下载中心**：<https://b.aidengdeng.cn/register>  
   > 无需联系人工开通：输入手机号、设置/确认密码、通过短信验证码校验即可直接注册使用，登录后即可管理绑定设备与时长规则。
 
-### 2. Android 客户端安装包（当前版本 `v1.5.2`）
+### 2. Android 客户端安装包（当前版本 `v1.5.3`）
 
 | 版本 | 适用机型范围 | GitHub Release（附 SHA-256） | 国内高速镜像（火山引擎 TOS） |
 | :--- | :--- | :--- | :--- |
-| **通用安卓版 (`universal`)** | **绝大多数 Android 8.0+ 手机**<br>华为/荣耀、OPPO/一加/真我、vivo/iQOO、小米/红米、三星、Pixel 等 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-universal-android.apk](https://auto-vod.tos-cn-guangzhou.volces.com/releases/xbapp/v1.5.2/android/xbAPP-universal-android.apk) |
-| **小米 10 专用版 (`mi10`)** | 小米 10 / HyperOS 1.0 专项适配机型 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-umi-hyperos1.0.apk](https://auto-vod.tos-cn-guangzhou.volces.com/releases/xbapp/v1.5.2/android/xbAPP-umi-hyperos1.0.apk) |
-| **小白图文安装指南 PDF** | 全部手机通用（含权限图示与机型兼容表） | [Releases 同款 PDF](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbapp-install-guide-v1.5.2.pdf](https://auto-vod.tos-cn-guangzhou.volces.com/releases/xbapp/v1.5.2/docs/xbapp-install-guide-v1.5.2.pdf) · [仓库内查看](docs/登登自律管控-安装指南与通用支持列表.pdf) |
+| **通用安卓版 (`universal`)** | **绝大多数 Android 8.0+ 手机**<br>华为/荣耀、OPPO/一加/真我、vivo/iQOO、小米/红米、三星、Pixel 等 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-universal-android.apk](https://b.aidengdeng.cn/api/app-versions/public-downloads/xbapp/xbAPP-universal-android.apk) |
+| **小米 10 专用版 (`mi10`)** | 小米 10 / HyperOS 1.0 专项适配机型 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-umi-hyperos1.0.apk](https://b.aidengdeng.cn/api/app-versions/public-downloads/xbapp/xbAPP-umi-hyperos1.0.apk) |
+| **小白图文安装指南 PDF** | 全部手机通用（含权限图示与机型兼容表） | [Releases 同款 PDF](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbapp-install-guide-v1.5.3.pdf](https://ddnew.tos-cn-beijing.volces.com/releases/xbapp/v1.5.3/docs/xbapp-install-guide-v1.5.3.pdf) · [仓库内查看](docs/登登自律管控-安装指南与通用支持列表.pdf) |
 
 > 版本规格：两个 Android 版本共享包名 `cn.aidengdeng.xbapp`，`minSdk 26`（Android 8.0+），`targetSdk 33`，`compileSdk 34`。
 
