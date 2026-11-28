@@ -138,7 +138,15 @@ public class HyperOsAdaptationHelper {
         }
         Intent fallback = new Intent(Settings.ACTION_SECURITY_SETTINGS);
         fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return startSafely(context, fallback);
+        if (startSafely(context, fallback)) {
+            return true;
+        }
+        try {
+            context.startActivity(settings);
+            return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     public static boolean isUsageStatsGranted(Context context) {

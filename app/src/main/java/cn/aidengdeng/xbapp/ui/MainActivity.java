@@ -84,6 +84,20 @@ public class MainActivity extends Activity {
     private Runnable activeBindPollRunnable;
     private long deviceAdminLaunchElapsedMs = 0L;
     private boolean deviceAdminDirectFailedOrCanceled = false;
+    private boolean deviceAdminWaitingFocusLoss = false;
+    private boolean deviceAdminLaunchInFlight = false;
+    private AlertDialog deviceAdminGuideDialog;
+    private final Runnable deviceAdminFallbackWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (deviceAdminWaitingFocusLoss && !isFinishing() && !HyperOsAdaptationHelper.isDeviceAdminActive(MainActivity.this)) {
+                deviceAdminWaitingFocusLoss = false;
+                deviceAdminLaunchInFlight = false;
+                deviceAdminDirectFailedOrCanceled = true;
+                showDeviceAdminManualGuideDialog();
+            }
+        }
+    };
 
     private TextView tvAppListHeader;
     private LinearLayout layoutAppList;
@@ -155,10 +169,31 @@ public class MainActivity extends Activity {
         refreshWechatMpBindingStatus();
         uiHandler.removeCallbacks(liveRefreshRunnable);
         uiHandler.postDelayed(liveRefreshRunnable, 3000L);
+
+        if (deviceAdminLaunchInFlight) {
+            deviceAdminLaunchInFlight = false;
+            deviceAdminWaitingFocusLoss = false;
+            uiHandler.removeCallbacks(deviceAdminFallbackWatchdog);
+            renderPermissionStatuses();
+            if (!HyperOsAdaptationHelper.isDeviceAdminActive(this)) {
+                deviceAdminDirectFailedOrCanceled = true;
+                long elapsed = SystemClock.elapsedRealtime() - deviceAdminLaunchElapsedMs;
+                if (elapsed < 3000L) {
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showDeviceAdminManualGuideDialog();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     @Override
     protected void onPause() {
+        deviceAdminWaitingFocusLoss = false;
+        uiHandler.removeCallbacks(deviceAdminFallbackWatchdog);
         uiHandler.removeCallbacks(liveRefreshRunnable);
         super.onPause();
     }
@@ -174,6 +209,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(deviceAdminFallbackWatchdog);
+        if (deviceAdminGuideDialog != null && deviceAdminGuideDialog.isShowing()) {
+            try {
+                deviceAdminGuideDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
         stopWechatBindPolling();
         executor.shutdownNow();
         super.onDestroy();
@@ -183,6 +225,9 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_DEVICE_ADMIN) {
+            deviceAdminWaitingFocusLoss = false;
+            deviceAdminLaunchInFlight = false;
+            uiHandler.removeCallbacks(deviceAdminFallbackWatchdog);
             renderPermissionStatuses();
             if (HyperOsAdaptationHelper.isDeviceAdminActive(this)) {
                 deviceAdminDirectFailedOrCanceled = false;
@@ -191,8 +236,13 @@ public class MainActivity extends Activity {
             } else {
                 long elapsed = SystemClock.elapsedRealtime() - deviceAdminLaunchElapsedMs;
                 deviceAdminDirectFailedOrCanceled = true;
-                if (elapsed < 1500L) {
-                    showDeviceAdminManualGuideDialog();
+                if (elapsed < 3000L) {
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showDeviceAdminManualGuideDialog();
+                        }
+                    });
                 } else {
                     Toast.makeText(this,
                             "未完成激活；若系统限制无法直接开启，可再次点击查看手动开启步骤",
@@ -203,28 +253,46 @@ public class MainActivity extends Activity {
     }
 
     private void tryLaunchDeviceAdminDirect() {
+        uiHandler.removeCallbacks(deviceAdminFallbackWatchdog);
+        deviceAdminWaitingFocusLoss = true;
+        deviceAdminLaunchInFlight = true;
         deviceAdminLaunchElapsedMs = SystemClock.elapsedRealtime();
         boolean launched = HyperOsAdaptationHelper.launchDeviceAdminActivationForResult(MainActivity.this, REQ_DEVICE_ADMIN);
         if (!launched) {
+            deviceAdminWaitingFocusLoss = false;
+            deviceAdminLaunchInFlight = false;
             deviceAdminDirectFailedOrCanceled = true;
             showDeviceAdminManualGuideDialog();
+        } else {
+            uiHandler.postDelayed(deviceAdminFallbackWatchdog, 800L);
         }
     }
 
     private void showDeviceAdminManualGuideDialog() {
-        new AlertDialog.Builder(this)
+        if (isFinishing()) {
+            return;
+        }
+        if (deviceAdminGuideDialog != null && deviceAdminGuideDialog.isShowing()) {
+            return;
+        }
+        deviceAdminGuideDialog = new AlertDialog.Builder(this)
                 .setTitle("🛡️ 手动激活设备管理器（防卸载保护）")
                 .setMessage(
                         "如因系统限制无法直接弹出设备管理器激活页，请按以下步骤手动开启：\n\n"
                                 + "1. 点击下方「打开系统设置」进入手机设置\n"
                                 + "2. 在顶部搜索框搜索「设备管理器」（或「设备管理应用」）\n"
                                 + "3. 在列表中找到「登登自律管控」并点击进入\n"
-                                + "4. 选择「允许 / 激活」，等待安全倒计时结束后点击「允许 / 确定保存」即可"
+                                + "4. 选择「允许 / 激活」，等待安全倒计时结束后点击「允许 / 保存」即可"
                 )
                 .setPositiveButton("打开系统设置", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        HyperOsAdaptationHelper.openSystemSettingsForDeviceAdmin(MainActivity.this);
+                        boolean opened = HyperOsAdaptationHelper.openSystemSettingsForDeviceAdmin(MainActivity.this);
+                        if (!opened) {
+                            Toast.makeText(MainActivity.this,
+                                    "无法自动跳转，请返回桌面手动打开「设置」并搜索「设备管理器」",
+                                    Toast.LENGTH_LONG).show();
+                        }
                     }
                 })
                 .setNeutralButton("重试直接弹起", new DialogInterface.OnClickListener() {
@@ -400,7 +468,7 @@ public class MainActivity extends Activity {
         String userLabel = !TextUtils.isEmpty(name) ? (name + " (" + phone + ")") : phone;
         tvUserTitle.setText("🛡️ " + (TextUtils.isEmpty(userLabel) ? "登登自律管控" : userLabel));
         tvHardwareInfo.setText(session.getDisplayHardwareBanner());
-        tvDeviceMeta.setText("设备ID: " + session.getDeviceId() + "  ·  " + session.getServerBaseUrl());
+        tvDeviceMeta.setText("v" + BuildConfig.VERSION_NAME + "  ·  设备ID: " + session.getDeviceId() + "  ·  " + session.getServerBaseUrl());
         String syncText = "同步状态: " + session.getLastSyncMessage();
         int passRem = session.getParentSettingsPassRemainingSeconds();
         if (passRem > 0) {
