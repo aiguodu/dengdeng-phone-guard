@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Zero 3rd-Party SDK](https://img.shields.io/badge/Dependencies-Zero%203rd--Party%20SDK-brightgreen.svg)](app/build.gradle)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-3DDC84.svg)](app/build.gradle)
-[![Release](https://img.shields.io/badge/Release-v1.5.3-orange.svg)](https://github.com/aiguodu/dengdeng-phone-guard/releases)
+[![Release](https://img.shields.io/badge/Release-v1.5.5-orange.svg)](https://github.com/aiguodu/dengdeng-phone-guard/releases)
 
 [免费自助注册](https://b.aidengdeng.cn/register) · [下载安装包 (Releases)](https://github.com/aiguodu/dengdeng-phone-guard/releases) · [功能截图](#-产品界面与核心体验) · [快速上手](#-五分钟快速上手指南) · [高权限代码审计](#-高权限代码审计指南写给开发者与高级用户)
 
@@ -86,7 +86,7 @@
 - **家长/个人免费自助注册与下载中心**：<https://b.aidengdeng.cn/register>  
   > 无需联系人工开通：输入手机号、设置/确认密码、通过短信验证码校验即可直接注册使用，登录后即可管理绑定设备与时长规则。
 
-### 2. Android 客户端安装包（当前版本 `v1.5.3`）
+### 2. Android 客户端安装包（当前版本 `v1.5.5`）
 
 | 版本 | 适用机型范围 | GitHub Release（附 SHA-256） | 国内高速镜像（火山引擎 TOS） |
 | :--- | :--- | :--- | :--- |
