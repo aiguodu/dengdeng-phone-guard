@@ -77,7 +77,7 @@ jobs:
 
           mkdir -p dist
           cp app/build/outputs/apk/mi10/release/app-mi10-release.apk dist/xbAPP-umi-hyperos1.0.apk
-          cp app/build/outputs/apk/universal/release/app-universal-android.apk dist/xbAPP-universal-android.apk
+          cp app/build/outputs/apk/universal/release/app-universal-release.apk dist/xbAPP-universal-android.apk
           cp "docs/登登自律管控-安装指南与通用支持列表.pdf" dist/xbapp-install-guide.pdf
 
           APKSIGNER=""
