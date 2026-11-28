@@ -92,7 +92,7 @@
 | :--- | :--- | :--- | :--- |
 | **通用安卓版 (`universal`)** | **绝大多数 Android 8.0+ 手机**<br>华为/荣耀、OPPO/一加/真我、vivo/iQOO、小米/红米、三星、Pixel 等 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-universal-android.apk](https://b.aidengdeng.cn/api/app-versions/public-downloads/xbapp/xbAPP-universal-android.apk) |
 | **小米 10 专用版 (`mi10`)** | 小米 10 / HyperOS 1.0 专项适配机型 | [前往 Releases 下载](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbAPP-umi-hyperos1.0.apk](https://b.aidengdeng.cn/api/app-versions/public-downloads/xbapp/xbAPP-umi-hyperos1.0.apk) |
-| **小白图文安装指南 PDF** | 全部手机通用（含权限图示与机型兼容表） | [Releases 同款 PDF](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbapp-install-guide-v1.5.3.pdf](https://ddnew.tos-cn-beijing.volces.com/releases/xbapp/v1.5.3/docs/xbapp-install-guide-v1.5.3.pdf) · [仓库内查看](docs/登登自律管控-安装指南与通用支持列表.pdf) |
+| **小白图文安装指南 PDF** | 全部手机通用（含权限图示与机型兼容表） | [Releases 同款 PDF](https://github.com/aiguodu/dengdeng-phone-guard/releases) | [xbapp-install-guide-v1.5.5.pdf](https://ddnew.tos-cn-beijing.volces.com/releases/xbapp/v1.5.5/docs/xbapp-install-guide-v1.5.5.pdf) · [仓库内查看](docs/登登自律管控-安装指南与通用支持列表.pdf) |
 
 > 版本规格：两个 Android 版本共享包名 `cn.aidengdeng.xbapp`，`minSdk 26`（Android 8.0+），`targetSdk 33`，`compileSdk 34`。
 
