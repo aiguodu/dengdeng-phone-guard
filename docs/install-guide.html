@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>登登自律管控 · 安装指南与通用支持列表（小白版）</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 13mm 14mm 14mm 14mm;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: "PingFang SC", "Hiragino Sans GB", "STHeiti", "Microsoft YaHei", sans-serif;
+      color: #1e293b;
+      background: #ffffff;
+      font-size: 13px;
+      line-height: 1.55;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .page-break {
+      page-break-before: always;
+      break-before: page;
+    }
+
+    .avoid-break {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    /* Hero Cover Header */
+    .hero {
+      background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 60%, #3b82f6 100%);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+    }
+
+    .hero-tag {
+      display: inline-block;
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 999px;
+      padding: 3px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+      margin-bottom: 8px;
+    }
+
+    .hero h1 {
+      margin: 0 0 6px 0;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+    }
+
+    .hero p {
+      margin: 0;
+      font-size: 13.5px;
+      color: #dbeafe;
+    }
+
+    /* Section Headings */
+    .section-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 16px 0 10px 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: #0f172a;
+      border-left: 4px solid #2563eb;
+      padding-left: 10px;
+    }
+
+    .section-sub {
+      margin: -4px 0 10px 14px;
+      font-size: 12px;
+      color: #64748b;
+    }
+
+    /* 2x2 Feature Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .feature-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .feature-card h3 {
+      margin: 0 0 4px 0;
+      font-size: 14px;
+      color: #1d4ed8;
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 12px;
+      color: #475569;
+    }
+
+    /* Edition Comparison */
+    .edition-card {
+      border-radius: 12px;
+      padding: 13px 15px;
+      border: 1.5px solid #cbd5e1;
+      background: #ffffff;
+    }
+
+    .edition-card.primary {
+      border-color: #2563eb;
+      background: #eff6ff;
+    }
+
+    .edition-card.mi10 {
+      border-color: #f59e0b;
+      background: #fffbeb;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .badge-blue {
+      background: #2563eb;
+      color: #ffffff;
+    }
+
+    .badge-amber {
+      background: #d97706;
+      color: #ffffff;
+    }
+
+    .badge-green {
+      background: #16a34a;
+      color: #ffffff;
+    }
+
+    .badge-red {
+      background: #dc2626;
+      color: #ffffff;
+    }
+
+    .mono {
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      background: rgba(15, 23, 42, 0.06);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #0f172a;
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin: 10px 0 12px 0;
+      border: 1px solid;
+    }
+
+    .callout-warn {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+
+    .callout-tip {
+      background: #eef2ff;
+      border-color: #c7d2fe;
+      color: #312e81;
+    }
+
+    .callout-ok {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+      color: #166534;
+    }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 4px;
+    }
+
+    /* Checklist Box */
+    .prep-list {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+
+    .prep-list ul {
+      margin: 4px 0 0 0;
+      padding-left: 18px;
+    }
+
+    .prep-list li {
+      margin-bottom: 5px;
+      font-size: 12.5px;
+    }
+
+    /* Step Cards */
+    .step-item {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 10px 13px;
+      margin-bottom: 8px;
+    }
+
+    .step-item.last-step {
+      border-color: #93c5fd;
+      background: #eff6ff;
+    }
+
+    .step-num {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #2563eb;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+    }
+
+    .step-item.last-step .step-num {
+      background: #dc2626;
+    }
+
+    .step-body h4 {
+      margin: 0 0 3px 0;
+      font-size: 13.5px;
+      color: #0f172a;
+    }
+
+    .step-body p {
+      margin: 0;
+      font-size: 12px;
+      color: #475569;
+    }
+
+    /* Brand Keepalive Grid */
+    .brand-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 10px 12px;
+    }
+
+    .brand-card h4 {
+      margin: 0 0 4px 0;
+      font-size: 13px;
+      color: #1e40af;
+    }
+
+    .brand-card p {
+      margin: 0;
+      font-size: 11.8px;
+      color: #334155;
+    }
+
+    /* Q&A */
+    .qa-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 10px 13px;
+      margin-bottom: 8px;
+      background: #ffffff;
+    }
+
+    .qa-q {
+      font-weight: 700;
+      font-size: 13px;
+      color: #0f172a;
+      margin-bottom: 3px;
+    }
+
+    .qa-a {
+      font-size: 12px;
+      color: #475569;
+      margin: 0;
+    }
+
+    /* Compatibility Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 4px;
+      font-size: 11.2px;
+      line-height: 1.4;
+    }
+
+    th {
+      background: #1e3a8a;
+      color: #ffffff;
+      text-align: left;
+      padding: 6px 8px;
+      font-weight: 600;
+    }
+
+    td {
+      border-bottom: 1px solid #e2e8f0;
+      padding: 5.5px 8px;
+      vertical-align: top;
+    }
+
+    tr:nth-child(even) td {
+      background: #f8fafc;
+    }
+
+    .footer-note {
+      margin-top: 12px;
+      padding-top: 8px;
+      border-top: 1px dashed #cbd5e1;
+      font-size: 11px;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== 第 1 页：快速入门 & 选对安装包 ==================== -->
+  <div class="hero avoid-break">
+    <div class="hero-tag">家长一看就会 · 零基础图文教程（v1.5.2）</div>
+    <h1>🛡️ 登登自律管控 · 安装指南与支持设备列表</h1>
+    <p>不用懂技术、不用连电脑！跟着本指南 5 分钟完成孩子手机设置，支持微信远程查看时长、一键锁屏/解锁与正向番茄钟学习。</p>
+  </div>
+
+  <div class="section-title">一、30 秒看懂：它能帮家长解决什么问题？</div>
+  <div class="grid-2 avoid-break">
+    <div class="feature-card">
+      <h3>📊 自动统计每天用机时长</h3>
+      <p>按北京时间精准记录孩子每天打开了哪些 App、分别玩了多少分钟，支持家长一键“重置今日时长”。</p>
+    </div>
+    <div class="feature-card">
+      <h3>💬 超时微信提醒不僵硬锁机</h3>
+      <p>达到每日设定时间（默认 2 小时）后，每多用 30 分钟微信提醒家长一次，由家长决定要不要锁。</p>
+    </div>
+    <div class="feature-card">
+      <h3>🔒 远程锁屏 & 内置番茄时钟</h3>
+      <p>家长在微信里随时点击“锁定/解锁”。锁屏后孩子仍可拨打电话，也能切换「🍅 番茄钟」专注做作业。</p>
+    </div>
+    <div class="feature-card">
+      <h3>🛡️ 防卸载与防改时间绕过</h3>
+      <p>没有家长手机短信验证码，孩子无法通过长按卸载、改手机时间或进入手机管家省电来关闭管控。</p>
+    </div>
+  </div>
+
+  <div class="section-title">二、第一步：先选对安装包（2 选 1，别装错）</div>
+  <p class="section-sub">我们一共提供两个版本，两个版本账号互通、家长微信管理页面完全一样，按孩子手机型号二选一即可：</p>
+
+  <div class="grid-2 avoid-break">
+    <div class="edition-card primary">
+      <span class="badge badge-blue">绝大多数手机选这个</span>
+      <h3 style="margin: 0 0 6px 0; font-size: 15px;">通用安卓版</h3>
+      <p style="margin: 0 0 6px 0; font-size: 12px;">安装包名称：<span class="mono">xbAPP-universal-android.apk</span></p>
+      <p style="margin: 0; font-size: 12px; color: #334155;">
+        <b>适用机型：</b>华为（HarmonyOS 2~4 / EMUI）、荣耀、OPPO、一加、真我、vivo、iQOO、三星、小米/红米其他型号、原生安卓等。
+      </p>
+    </div>
+
+    <div class="edition-card mi10">
+      <span class="badge badge-amber">小米 10 老机型专用</span>
+      <h3 style="margin: 0 0 6px 0; font-size: 15px;">小米 10 专用版</h3>
+      <p style="margin: 0 0 6px 0; font-size: 12px;">安装包名称：<span class="mono">xbAPP-umi-hyperos1.0.apk</span></p>
+      <p style="margin: 0; font-size: 12px; color: #334155;">
+        <b>适用机型：</b>专用于小米 10 5G（代号 <span class="mono">umi</span>），保留了针对小米 10 屏下指纹位置与 MIUI/HyperOS 专项优化界面。
+      </p>
+    </div>
+  </div>
+
+  <div class="section-title">三、安装前 3 项小准备（全程约 3~5 分钟）</div>
+  <div class="prep-list avoid-break">
+    <ul>
+      <li><b>准备 1 · 拿到孩子手机：</b>先连好家里的 Wi-Fi，保证可以正常上网。</li>
+      <li><b>准备 2 · 家长手机在身边：</b>登录及后续修改受保护设置都需要用<b>家长手机号接收短信验证码</b>。</li>
+      <li><b>准备 3 · 关注并绑定「登登集合」服务号：</b>家长用微信关注公众号「<b>登登集合</b>」接收通知与遥控入口。绑定方式二选一：① <b>在「登登AI大屏」关注并绑定您的账户</b>；② 登录本 App 后直接点首页「<b>💬 关注并绑定服务号</b>」用家长微信扫一扫。</li>
+    </ul>
+  </div>
+
+  <!-- ==================== 第 2 页：手把手安装与 5 步权限设置 ==================== -->
+  <div class="page-break"></div>
+
+  <div class="section-title" style="margin-top: 4px;">四、手把手安装与登录（孩子手机操作）</div>
+  <div class="prep-list avoid-break" style="margin-bottom: 12px;">
+    <ul>
+      <li><b>第 1 步 下载并安装：</b>通过微信「文件传输助手」或手机浏览器把选好的 <span class="mono">.apk</span> 文件发到孩子手机，点击安装。若系统弹出“风险提示/允许安装未知来源应用”，选择<b>继续安装 / 允许</b>。</li>
+      <li><b>第 2 步 登录并绑定服务号：</b>打开桌面上的「<b>登登自律管控</b>」，输入<b>家长账号手机号 + 密码</b>（或“验证码登录”），点击「<b>登录并绑定设备</b>」。若账户已绑定「登登集合」服务号，<b>家长微信会立刻收到第 1 条管控入口模板消息</b>；若尚未绑定，可直接在 App 首页点击「<b>💬 关注并绑定服务号</b>」扫码（或在「登登AI大屏」关注绑定）。</li>
+    </ul>
+  </div>
+
+  <div class="section-title">五、最关键的一步：按「1 → 2 → 3 → 4 → 5」顺序开权限</div>
+
+  <div class="callout callout-warn avoid-break">
+    <div class="callout-title">⚠️ 重要提醒：务必严格按 1 → 2 → 3 → 4 → 5 顺序点击，最后再开第 5 项「无障碍」！</div>
+    <div style="font-size: 12.2px;">
+      因为“无障碍守护服务”就像家里的大门锁和保安——一旦提前打开，系统会把您在设置里调试其他权限的动作误认为“想篡改管控”，导致配置过程被反复弹窗拦截。<b>先把前 4 项全部点成绿色“已就绪”，最后再开第 5 项，一次顺畅搞定！</b>
+    </div>
+  </div>
+
+  <div class="step-item avoid-break">
+    <div class="step-num">1</div>
+    <div class="step-body">
+      <h4>应用使用情况访问（统计每个软件用了多久）</h4>
+      <p>点击第 1 项右侧「<b>去授权</b>」→ 在列表里找到「<b>登登自律管控</b>」→ 打开右侧开关，返回 App 看到变绿即可。</p>
+    </div>
+  </div>
+
+  <div class="step-item avoid-break">
+    <div class="step-num">2</div>
+    <div class="step-body">
+      <h4>悬浮窗与后台弹出权限（保证锁屏页随时弹得出）</h4>
+      <p>点击第 2 项「<b>去设置</b>」→ 允许「<b>显示在其他应用上层 / 悬浮窗</b>」。若是小米或 vivo 手机，再点一次「去设置」，把里面的「<b>后台弹出界面</b>」也点成「<b>始终允许</b>」。</p>
+    </div>
+  </div>
+
+  <div class="step-item avoid-break">
+    <div class="step-num">3</div>
+    <div class="step-body">
+      <h4>后台自启动与省电无限制（防止手机锁屏后误杀软件）</h4>
+      <p>点击第 3 项「<b>去配置</b>」→ 第一次会弹出忽略电池优化，点「<b>允许</b>」；再点一次按钮根据品牌弹窗指引，把「<b>自启动 / 允许后台运行</b>」打开。</p>
+    </div>
+  </div>
+
+  <div class="step-item avoid-break">
+    <div class="step-num">4</div>
+    <div class="step-body">
+      <h4>设备管理器防卸载保护（防止孩子直接长按删除）</h4>
+      <p>点击第 4 项「<b>去激活</b>」→ 在系统提示页点「<b>激活此设备管理应用</b>」（部分品牌需等待 5 秒倒计时或勾选确认后点激活）。</p>
+    </div>
+  </div>
+
+  <div class="step-item last-step avoid-break">
+    <div class="step-num">5</div>
+    <div class="step-body">
+      <h4>无障碍守护服务（⚠️ 最后再开！开启后正式进入守护）</h4>
+      <p>确认上面 1~4 项都变成绿色 ✅ 后，再点第 5 项「<b>去开启</b>」→ 进入「已下载的应用 / 更多无障碍服务」→ 找到「<b>登登自律管控</b>」→ 打开总开关并允许。</p>
+    </div>
+  </div>
+
+  <div class="callout callout-tip avoid-break">
+    <div class="callout-title">💡 遇到开关灰色点不动？（Android 13 / 14 / 15 系统常见“受限设置”解锁 4 步法）</div>
+    <div style="font-size: 12px;">
+      安卓 13 及以上新手机首次安装安装包，系统安全机制会暂时锁定无障碍开关。只需 10 秒解锁一次即可：<br />
+      ① 回到手机桌面，长按「登登自律管控」图标 → 点「<b>应用信息</b>」（或从系统设置 → 应用管理找到它）<br />
+      ② 点击屏幕右上角三个点「<b>⋮</b>」（或右下角更多菜单）→ 选择「<b>允许受限设置</b>」并输手机锁屏密码<br />
+      ③ 回到「登登自律管控」点第 5 项「去开启」→ 此时无障碍开关已恢复正常，打开即可！
+    </div>
+  </div>
+
+  <div class="callout callout-ok avoid-break">
+    <div class="callout-title">🎉 完成验收：看到首页 5 项全部变绿 ✅，右上角显示「已就绪 5/5」，点一次「🔄 立即同步」即全部配置完毕！</div>
+  </div>
+
+  <!-- ==================== 第 3 页：各品牌防杀后台速查 & 家长高频 Q&A ==================== -->
+  <div class="page-break"></div>
+
+  <div class="section-title" style="margin-top: 4px;">六、各品牌手机防杀后台「1 分钟速查」（小白照着点）</div>
+  <p class="section-sub">国产手机自带省电管家比较严格，做好下面对应品牌的 2 个小设置，守护服务才能 24 小时稳稳在线：</p>
+
+  <div class="grid-2 avoid-break" style="margin-bottom: 14px;">
+    <div class="brand-card">
+      <h4>📱 小米 / 红米（HyperOS / MIUI）</h4>
+      <p>
+        1. 手机管家 → 应用管理 → 权限 → 自启动：打开「登登自律管控」。<br />
+        2. 长按 App 图标 → 应用信息 → 省电策略选「<b>无限制</b>」；权限管理里「后台弹出界面」选「<b>始终允许</b>」。<br />
+        3. 上滑多任务卡片，长按本 App 卡片点一下「🔒 锁定」。
+      </p>
+    </div>
+
+    <div class="brand-card">
+      <h4>📱 华为 / 荣耀（HarmonyOS 2~4 / MagicOS）</h4>
+      <p>
+        1. 手机管家 → <b>应用启动管理</b> → 找到「登登自律管控」→ <b>关掉自动管理</b>。<br />
+        2. 在弹出的手动管理中，把「允许自启动、允许关联启动、允许后台活动」<b>三个开关全打开</b>。<br />
+        3. 设置 → 电池 → 更多电池设置 → 保持联网（防熄屏断网）。
+      </p>
+    </div>
+
+    <div class="brand-card">
+      <h4>📱 OPPO / 一加 / 真我（ColorOS / realme UI）</h4>
+      <p>
+        1. 设置 → 应用 → 应用管理 → 登登自律管控 → <b>耗电管理</b> → 打开「允许完全后台行为 / 不优化」。<br />
+        2. 手机管家 → 权限隐私 → 自启动管理 → 开启本应用。<br />
+        3. 多任务视图点卡片右上角菜单「🔒 锁定」，防止一键清理滑掉。
+      </p>
+    </div>
+
+    <div class="brand-card">
+      <h4>📱 vivo / iQOO（OriginOS / FuntouchOS）</h4>
+      <p>
+        1. 打开 i管家 → 应用管理 → 权限管理 → 打开「<b>自启动</b>」与「<b>后台弹出界面</b>」。<br />
+        2. 设置 → 电池 → 后台耗电管理 → 找到本应用选「<b>允许后台高耗电</b>」。<br />
+        3. 从底部上滑调出后台列表，下拉 App 卡片显示小锁图标锁定。
+      </p>
+    </div>
+
+    <div class="brand-card">
+      <h4>📱 三星 Samsung（One UI）</h4>
+      <p>
+        1. 设置 → 应用程序 → 登登自律管控 → 电池 → 选「<b>不受限制</b>」。<br />
+        2. 设置 → 设备维护 → 电池 → 后台使用限制 → 把本应用加进「<b>永不休眠应用</b>」。
+      </p>
+    </div>
+
+    <div class="brand-card">
+      <h4>📱 原生安卓 / Pixel / 摩托罗拉 / 魅族</h4>
+      <p>
+        1. 应用信息 → 电池用量 → 选「<b>不受限制（Unrestricted）</b>」。<br />
+        2. 魅族 Flyme 在手机管家 → 权限管理 → 后台管理设为「保持后台运行」。
+      </p>
+    </div>
+  </div>
+
+  <div class="section-title">七、家长日常使用最常问的 4 个问题（Q&amp;A）</div>
+
+  <div class="qa-box avoid-break">
+    <div class="qa-q">Q1：没到每日使用时长也想提前看孩子用了什么软件、或者立刻锁屏/解锁怎么办？</div>
+    <p class="qa-a">
+      答：打开家长微信里的「<b>登登集合</b>」服务号，直接发送「<b>孩子手机使用</b>」「<b>手机时长</b>」「<b>手机管控</b>」「<b>查看孩子手机</b>」任一关键词，公众号会立刻推送当前使用时长和可点击的控制页链接（登录瞬间也会收到第 1 条入口通知）；点开即可查看实时明细、一键锁定/解锁或重置今日时长。
+    </p>
+  </div>
+
+  <div class="qa-box avoid-break">
+    <div class="qa-q">Q2：手机被锁住以后，孩子还能给爸妈打电话或用来专注学习吗？</div>
+    <p class="qa-a">
+      答：可以！锁屏卡片上方有绿色「<b>📞 拨打电话</b>」按钮，随时可打紧急或亲情电话（不会挡住来电接听）。另外卡片右上角有「<b>🍅 番茄钟</b>」入口，孩子可以切换到经典 25 分钟专注 / 5 分钟休息计时器用来写作业。
+    </p>
+  </div>
+
+  <div class="qa-box avoid-break">
+    <div class="qa-q">Q3：如果家长自己想在孩子手机上调整系统设置或卸载软件，被保护挡住了怎么办？</div>
+    <p class="qa-a">
+      答：非常安全又简单——无论是在锁屏拦截弹窗上，还是在 App 首页点「<b>📱 短信验证</b>」，点击「获取验证码」后把家长手机收到的 6 位验证码输进去：
+      系统就会<b>自动解锁并发放 3 分钟系统设置通行证</b>（在 3 分钟内家长可自由调整系统设置、关闭设备管理器或退出登录）。
+    </p>
+  </div>
+
+  <div class="qa-box avoid-break">
+    <div class="qa-q">Q4：以后软件出了新版本，升级需要先把旧版卸载重设一遍权限吗？</div>
+    <p class="qa-a">
+      答：<b>不需要卸载！</b>两个版本的包名相同，直接发送新版 <span class="mono">.apk</span> 覆盖安装即可，已登录账号和已配置的权限都会保留（升级后若无障碍被系统自动复位，只需进首页确认第 5 项亮绿即可）。
+    </p>
+  </div>
+
+  <!-- ==================== 第 4 页：通用版本支持的主流机型与安卓版本清单 ==================== -->
+  <div class="page-break"></div>
+
+  <div class="section-title" style="margin-top: 4px;">八、通用版主要支持的主流机型与安卓版本清单</div>
+
+  <div class="callout callout-ok avoid-break" style="margin-bottom: 10px;">
+    <div class="callout-title">✅ 通用版系统要求：支持 Android 8.0 ~ Android 15（API 26 ~ API 35）全版本系统</div>
+    <div style="font-size: 12px;">
+      只要孩子使用的是搭载正规 Android 8.0 及以上系统的手机或安卓平板（安装包 <span class="mono">xbAPP-universal-android.apk</span> 仅约 930 KB，占用极低），均可安装使用。
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 17%;">品牌阵营</th>
+        <th style="width: 22%;">支持的系统 / UI</th>
+        <th style="width: 29%;">代表主流支持机型（示例）</th>
+        <th style="width: 32%;">兼容程度与注意事项</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>小米 / Redmi / POCO</b></td>
+        <td>MIUI 11 ~ MIUI 14<br />HyperOS 1.0 / 2.0<br /><span style="color:#64748b;">(Android 10–15)</span></td>
+        <td>小米 11 / 12 / 13 / 14 / 15 系列<br />Redmi K40–K80、Note 10–14、Turbo 系列<br /><span style="color:#b45309;">*小米 10 (umi) 请装专用版</span></td>
+        <td><span class="badge badge-green">深度适配</span><br />支持跳转小米自启动与 10021 后台弹出权限；请按第 6 节将省电设为无限制。</td>
+      </tr>
+      <tr>
+        <td><b>华为 HUAWEI</b></td>
+        <td>HarmonyOS 2.0 / 3.0 / 4.0 / 4.2<br />EMUI 10 ~ EMUI 12<br /><span style="color:#64748b;">(Android 10–12 兼容)</span></td>
+        <td>Mate 30 / 40 / 50 / 60 系列<br />P40 / P50 / P60、Pura 70 (HarmonyOS 4.2)<br />nova 7–12、畅享主流 Android 兼容机型</td>
+        <td><span class="badge badge-green">全面支持（4.2 及以下）</span><br /><b>注意：纯血鸿蒙 5.0+（NEXT）无法安装 APK</b>；安装时如遇纯净模式阻拦，关闭纯净模式或授权继续安装。</td>
+      </tr>
+      <tr>
+        <td><b>荣耀 HONOR</b></td>
+        <td>MagicOS 7.0 / 8.0 / 9.0<br />Magic UI 4 ~ 6<br /><span style="color:#64748b;">(Android 11–15)</span></td>
+        <td>Magic 4 / 5 / 6 / 7 系列<br />荣耀 70 / 80 / 90 / 100 / 200 / 300<br />荣耀 X40 / X50 / X60 / GT 系列</td>
+        <td><span class="badge badge-green">深度适配</span><br />支持跳转荣耀应用启动管理；需手动打开“自启动 + 关联启动 + 后台活动”三项开关。</td>
+      </tr>
+      <tr>
+        <td><b>OPPO / 一加 / 真我</b></td>
+        <td>ColorOS 11 ~ 15<br />OxygenOS / realme UI<br /><span style="color:#64748b;">(Android 11–15)</span></td>
+        <td>Find X5–X8、Reno 8–13 系列<br />一加 9 / 10 / 11 / 12 / 13 / Ace 系列<br />真我 realme GT / Neo / Q 系列</td>
+        <td><span class="badge badge-green">深度适配</span><br />内置兼容 <span class="mono">oplus</span>/<span class="mono">coloros</span> 桌面与安全中心；务必开启“允许完全后台行为”+ 多任务加锁。</td>
+      </tr>
+      <tr>
+        <td><b>vivo / iQOO</b></td>
+        <td>OriginOS 1 ~ 5<br />FuntouchOS 10+<br /><span style="color:#64748b;">(Android 10–15)</span></td>
+        <td>vivo X80 / X90 / X100 / X200<br />vivo S16–S20、Y 系列主力机<br />iQOO 9–13 / Neo 7–10 / Z 系列</td>
+        <td><span class="badge badge-green">深度适配</span><br />务必在 i管家 打开「后台弹出界面」和「允许后台高耗电」，否则熄屏唤醒锁屏页易被拦。</td>
+      </tr>
+      <tr>
+        <td><b>三星 Samsung</b></td>
+        <td>One UI 2.0 ~ One UI 7.0<br /><span style="color:#64748b;">(Android 10–15)</span></td>
+        <td>Galaxy S20–S25 系列<br />Galaxy Z Flip / Z Fold 系列<br />Galaxy A52 / A53 / A54 / A55 系列</td>
+        <td><span class="badge badge-green">全面支持</span><br />适配三星键盘/拨号/安装器；请将电池设“不受限制”并移入“永不休眠应用”。</td>
+      </tr>
+      <tr>
+        <td><b>原生安卓 / 其他品牌</b></td>
+        <td>Android 8.0 ~ 15 原生<br />Flyme 9 ~ 11<br />MyUX / Xperia UI 等</td>
+        <td>Google Pixel 4–9 系列<br />魅族 18 / 20 / 21 系列<br />摩托罗拉 moto/razr、索尼、诺基亚等</td>
+        <td><span class="badge badge-green">标准支持</span><br />自动识别系统默认桌面，通过标准 Android 电池白名单与无障碍接口稳定运行。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout callout-warn avoid-break" style="margin-top: 8px; padding: 9px 12px;">
+    <div class="callout-title" style="font-size: 12.5px;">❌ 以下设备明确不支持安装或运行（购买或配置前请确认）：</div>
+    <div style="font-size: 11.2px; line-height: 1.45;">
+      1. <b>苹果设备：</b>所有 iPhone / iPad（iOS / iPadOS 系统架构不同，无法运行安卓 APK）。<br />
+      2. <b>华为纯血鸿蒙系统：</b>已升级至 <b>HarmonyOS NEXT（鸿蒙 5.0 及以上原生系统）</b>的设备不再内置安卓运行环境，无法安装 <span class="mono">.apk</span>；若不确定，请打开孩子手机「设置 → 关于手机」，查看版本为 <b>HarmonyOS 2.x / 3.x / 4.x</b> 均可正常使用。<br />
+      3. <b>过老旧安卓机：</b>Android 7.1 及更早系统（2017 年前老机型）因缺少现代无障碍与使用时长统计接口，无法安装本应用。<br />
+      4. <b>高度魔改封闭学习机/手表：</b>部分完全屏蔽安卓「无障碍服务」与「安装未知应用」入口的定制儿童手表或校园平板无法使用。
+    </div>
+  </div>
+
+  <div class="footer-note" style="margin-top: 8px; padding-top: 6px;">
+    <span>登登自律管控 · 通用版 v1.5.2 (minSdk 26 / Android 8.0–15)</span>
+    <span>家长端官网 / 后台：https://b.aidengdeng.cn</span>
+  </div>
+
+</body>
+</html>

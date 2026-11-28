@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">登登自律管控</string>
+    <string name="accessibility_service_label">登登自律管控 · 通用守护服务</string>
+    <string name="accessibility_service_description">用于实时统计孩子手机各应用使用时长，并在达到家长设定的禁用规则或开启设备锁定时及时弹出自律守护锁屏。仅用于本地管控与家长端同步，不读取聊天或密码输入内容。</string>
+</resources>

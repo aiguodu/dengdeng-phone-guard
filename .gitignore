@@ -1,0 +1,25 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+*/build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Binary packages & local environment
+*.apk
+*.ap_
+*.aab
+*.dex
+*.jks
+*.keystore
+*.env
+signing.properties
+SHA256SUMS.txt
+local.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store

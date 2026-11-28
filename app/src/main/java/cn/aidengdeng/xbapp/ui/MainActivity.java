@@ -1,0 +1,1061 @@
+package cn.aidengdeng.xbapp.ui;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import cn.aidengdeng.xbapp.BuildConfig;
+import cn.aidengdeng.xbapp.R;
+import cn.aidengdeng.xbapp.api.ApiClient;
+import cn.aidengdeng.xbapp.api.SessionManager;
+import cn.aidengdeng.xbapp.helper.HyperOsAdaptationHelper;
+import cn.aidengdeng.xbapp.service.AppControlAccessibilityService;
+import cn.aidengdeng.xbapp.service.MonitorForegroundService;
+import cn.aidengdeng.xbapp.tracker.UsageTracker;
+
+/**
+ * Main child control dashboard tailored for Xiaomi 10 5G (umi) · HyperOS 1.0.
+ */
+public class MainActivity extends Activity {
+    private static final int REQ_POST_NOTIFICATIONS = 101;
+
+    private SessionManager session;
+    private ApiClient apiClient;
+    private UsageTracker usageTracker;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    private TextView tvUserTitle;
+    private TextView tvHardwareInfo;
+    private TextView tvDeviceMeta;
+    private TextView tvSyncStatus;
+    private TextView tvLockPill;
+    private TextView tvLockReason;
+    private TextView tvUsageSummary;
+    private ProgressBar progressDailyUsage;
+
+    private TextView tvPermA11yStatus;
+    private TextView tvPermUsageStatus;
+    private TextView tvPermOverlayStatus;
+    private TextView tvPermAutostartStatus;
+    private TextView tvPermDeviceAdminStatus;
+    private TextView tvPermProgress;
+    private TextView tvOemTip;
+    private Button btnPermA11y;
+    private Button btnPermUsage;
+    private Button btnPermOverlay;
+    private Button btnPermAutostart;
+    private Button btnPermDeviceAdmin;
+    private Button btnWechatMpBind;
+    private Runnable activeBindPollRunnable;
+
+    private TextView tvAppListHeader;
+    private LinearLayout layoutAppList;
+
+    private final BroadcastReceiver syncReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            renderDashboard();
+        }
+    };
+
+    private final Runnable liveRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            renderDashboard();
+            uiHandler.postDelayed(this, 3000L);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        session = SessionManager.getInstance(this);
+        apiClient = new ApiClient(this);
+        usageTracker = UsageTracker.getInstance(this);
+
+        if (!session.isLoggedIn()) {
+            goToLogin();
+            return;
+        }
+
+        setContentView(R.layout.activity_main);
+        bindViews();
+        requestNotificationPermissionIfNeeded();
+        MonitorForegroundService.start(this);
+        MonitorForegroundService.requestImmediateSync(this);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        IntentFilter filter = new IntentFilter(MonitorForegroundService.ACTION_SYNC_UPDATED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(syncReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(syncReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!session.isLoggedIn()) {
+            goToLogin();
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                usageTracker.calibrateWithUsageStats();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        renderDashboard();
+                    }
+                });
+            }
+        });
+        refreshWechatMpBindingStatus();
+        uiHandler.removeCallbacks(liveRefreshRunnable);
+        uiHandler.postDelayed(liveRefreshRunnable, 3000L);
+    }
+
+    @Override
+    protected void onPause() {
+        uiHandler.removeCallbacks(liveRefreshRunnable);
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        try {
+            unregisterReceiver(syncReceiver);
+        } catch (Throwable ignored) {
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopWechatBindPolling();
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
+            }
+        }
+    }
+
+    private void bindViews() {
+        tvUserTitle = findViewById(R.id.tvUserTitle);
+        tvHardwareInfo = findViewById(R.id.tvHardwareInfo);
+        tvDeviceMeta = findViewById(R.id.tvDeviceMeta);
+        tvSyncStatus = findViewById(R.id.tvSyncStatus);
+        tvLockPill = findViewById(R.id.tvLockPill);
+        tvLockReason = findViewById(R.id.tvLockReason);
+        tvUsageSummary = findViewById(R.id.tvUsageSummary);
+        progressDailyUsage = findViewById(R.id.progressDailyUsage);
+
+        tvPermA11yStatus = findViewById(R.id.tvPermA11yStatus);
+        tvPermUsageStatus = findViewById(R.id.tvPermUsageStatus);
+        tvPermOverlayStatus = findViewById(R.id.tvPermOverlayStatus);
+        tvPermAutostartStatus = findViewById(R.id.tvPermAutostartStatus);
+        tvPermDeviceAdminStatus = findViewById(R.id.tvPermDeviceAdminStatus);
+        tvPermProgress = findViewById(R.id.tvPermProgress);
+        tvOemTip = findViewById(R.id.tvOemTip);
+        btnPermA11y = findViewById(R.id.btnPermA11y);
+        btnPermUsage = findViewById(R.id.btnPermUsage);
+        btnPermOverlay = findViewById(R.id.btnPermOverlay);
+        btnPermAutostart = findViewById(R.id.btnPermAutostart);
+        btnPermDeviceAdmin = findViewById(R.id.btnPermDeviceAdmin);
+        btnWechatMpBind = findViewById(R.id.btnWechatMpBind);
+
+        tvAppListHeader = findViewById(R.id.tvAppListHeader);
+        layoutAppList = findViewById(R.id.layoutAppList);
+
+        findViewById(R.id.btnSettingsUrl).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showServerUrlDialog();
+            }
+        });
+
+        findViewById(R.id.btnSyncNow).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                Toast.makeText(MainActivity.this, "已触发立即同步", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        findViewById(R.id.btnNotifyParent).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendNotifyParentRequest();
+            }
+        });
+
+        findViewById(R.id.btnParentUnlockLogout).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showParentPasswordDialog();
+            }
+        });
+
+        if (btnWechatMpBind != null) {
+            btnWechatMpBind.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showWechatMpBindDialog();
+                }
+            });
+            renderWechatMpButton();
+        }
+
+        btnPermA11y.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isAccessibilityEnabled(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "✅ 无障碍守护已开启；如需修改请先点击上方「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                HyperOsAdaptationHelper.openAccessibilitySettings(MainActivity.this);
+            }
+        });
+
+        btnPermUsage.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                HyperOsAdaptationHelper.openUsageStatsSettings(MainActivity.this);
+            }
+        });
+
+        btnPermOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                HyperOsAdaptationHelper.openOverlayAndPopupSettings(MainActivity.this);
+            }
+        });
+
+        btnPermAutostart.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAutostartGuideAndOpen();
+            }
+        });
+
+        btnPermDeviceAdmin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (HyperOsAdaptationHelper.isDeviceAdminActive(MainActivity.this)
+                        && !session.hasActiveParentSettingsPass()) {
+                    Toast.makeText(MainActivity.this,
+                            "✅ 设备管理器已激活保护中；如需停用请先点击上方「📱 短信验证」授权",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                HyperOsAdaptationHelper.openDeviceAdminActivation(MainActivity.this);
+            }
+        });
+    }
+
+    private void renderDashboard() {
+        String name = session.getUserName();
+        String phone = session.getUserPhone();
+        String userLabel = !TextUtils.isEmpty(name) ? (name + " (" + phone + ")") : phone;
+        tvUserTitle.setText("🛡️ " + (TextUtils.isEmpty(userLabel) ? "登登自律管控" : userLabel));
+        tvHardwareInfo.setText(session.getDisplayHardwareBanner());
+        tvDeviceMeta.setText("设备ID: " + session.getDeviceId() + "  ·  " + session.getServerBaseUrl());
+        String syncText = "同步状态: " + session.getLastSyncMessage();
+        int passRem = session.getParentSettingsPassRemainingSeconds();
+        if (passRem > 0) {
+            syncText += "  |  🔓 家长设置已解锁（剩余 " + passRem + " 秒）";
+        }
+        tvSyncStatus.setText(syncText);
+
+        int todaySeconds = Math.max(usageTracker.getTodayTotalSeconds(), session.getServerTodayTotalSeconds());
+        int rawLimitMinutes = session.getDailyLimitMinutes();
+        int limitMinutes = rawLimitMinutes > 0 ? rawLimitMinutes : 120;
+        boolean locked = session.isLocked();
+        boolean exceeded = limitMinutes > 0 && todaySeconds >= limitMinutes * 60;
+
+        if (locked) {
+            int lockHours = session.getLockDurationHours();
+            int remSec = session.getLockRemainingSeconds();
+            tvLockPill.setText(lockHours > 0 ? ("⏳ 管控" + lockHours + "小时中") : "🔒 设备已锁定");
+            tvLockPill.setBackgroundResource(R.drawable.bg_pill_red);
+            tvLockPill.setTextColor(Color.parseColor("#DC2626"));
+            String reason = session.getLockReason();
+            if (TextUtils.isEmpty(reason)) {
+                reason = "家长已远程开启设备锁定";
+            }
+            if (lockHours > 0 && remSec > 0) {
+                reason += " · 剩余 " + (remSec / 3600) + "小时" + ((remSec % 3600) / 60) + "分（微信页面可随时解开）";
+            }
+            tvLockReason.setText("锁定原因：" + reason);
+            tvLockReason.setTextColor(Color.parseColor("#DC2626"));
+            tvLockReason.setVisibility(View.VISIBLE);
+        } else if (exceeded) {
+            tvLockPill.setText("⏰ 已达设定量·提醒中");
+            tvLockPill.setBackgroundResource(R.drawable.bg_pill_red);
+            tvLockPill.setTextColor(Color.parseColor("#D97706"));
+            tvLockReason.setText("今日已达设定可用时长，每增加30分钟将提醒家长与弹窗提示（未自动锁定）");
+            tvLockReason.setTextColor(Color.parseColor("#B45309"));
+            tvLockReason.setVisibility(View.VISIBLE);
+        } else {
+            tvLockPill.setText("✅ 正常使用中");
+            tvLockPill.setBackgroundResource(R.drawable.bg_pill_green);
+            tvLockPill.setTextColor(Color.parseColor("#16A34A"));
+            tvLockReason.setVisibility(View.GONE);
+        }
+
+        String usedFormatted = formatDuration(todaySeconds);
+        String limitText = limitMinutes > 0
+                ? (limitMinutes % 60 == 0 ? ((limitMinutes / 60) + " 小时") : (limitMinutes + " 分钟"))
+                : "不限时";
+        tvUsageSummary.setText("今日已用：" + usedFormatted + "  /  今日可用量：" + limitText);
+        if (limitMinutes > 0) {
+            int pct = Math.min(100, Math.round((todaySeconds * 100f) / (limitMinutes * 60f)));
+            progressDailyUsage.setProgress(pct);
+        } else {
+            progressDailyUsage.setProgress(0);
+        }
+
+        renderPermissionStatuses();
+        renderAppList();
+    }
+
+    private void renderPermissionStatuses() {
+        boolean a11y = HyperOsAdaptationHelper.isAccessibilityEnabled(this);
+        updatePermRow(tvPermA11yStatus, btnPermA11y, a11y,
+                "已开启 · 实时守护生效中",
+                "未开启 · 请先完成前4项后再最后开启",
+                "去开启");
+
+        boolean usage = HyperOsAdaptationHelper.isUsageStatsGranted(this);
+        updatePermRow(tvPermUsageStatus, btnPermUsage, usage, "已授权 · 双引擎校准生效", "未授权 · 点击开启使用情况访问", "去授权");
+
+        boolean overlay = HyperOsAdaptationHelper.isOverlayGranted(this);
+        boolean bgPopup = HyperOsAdaptationHelper.isXiaomiBackgroundPopupGranted(this);
+        boolean overlayReady = overlay && bgPopup;
+        String overlayMsg;
+        if (BuildConfig.IS_UNIVERSAL_EDITION) {
+            overlayMsg = overlayReady
+                    ? "已就绪 · 锁屏浮窗与后台弹出已允许"
+                    : (!overlay ? "未开启悬浮窗权限 · 点击授权" : "未开启后台弹出界面权限");
+        } else {
+            overlayMsg = overlayReady
+                    ? "已就绪 · 悬浮窗与后台弹出已允许"
+                    : (!overlay ? "未开启悬浮窗权限" : "未开启小米后台弹出界面 (10021)");
+        }
+        updatePermRow(tvPermOverlayStatus, btnPermOverlay, overlayReady, overlayMsg, overlayMsg, "去设置");
+
+        boolean batteryIgnored = HyperOsAdaptationHelper.isIgnoringBatteryOptimizations(this);
+        boolean autostartConfirmed = session.isAutostartConfirmed();
+        boolean autoReady = batteryIgnored && autostartConfirmed;
+        String autoMsg;
+        if (BuildConfig.IS_UNIVERSAL_EDITION) {
+            autoMsg = autoReady
+                    ? "已配置 · 省电无限制 + 后台保活已就绪"
+                    : (!batteryIgnored
+                    ? "电池策略未设为无限制 · 点击设置"
+                    : "请点击进入" + HyperOsAdaptationHelper.getOemDisplayName() + "后台自启动管理开启");
+        } else {
+            autoMsg = autoReady
+                    ? "已配置 · 省电无限制 + 自启动已配置"
+                    : (!batteryIgnored ? "省电策略未设为无限制" : "请点击进入小米自启动管理开启");
+        }
+        updatePermRow(tvPermAutostartStatus, btnPermAutostart, autoReady, autoMsg, autoMsg, "去配置");
+
+        boolean deviceAdminActive = HyperOsAdaptationHelper.isDeviceAdminActive(this);
+        updatePermRow(tvPermDeviceAdminStatus, btnPermDeviceAdmin, deviceAdminActive,
+                "已激活 · 禁止桌面长按直接卸载",
+                "未激活 · 点击激活设备管理器防卸载",
+                "去激活");
+
+        if (BuildConfig.IS_UNIVERSAL_EDITION) {
+            int readyCount = (a11y ? 1 : 0)
+                    + (usage ? 1 : 0)
+                    + (overlayReady ? 1 : 0)
+                    + (autoReady ? 1 : 0)
+                    + (deviceAdminActive ? 1 : 0);
+            if (tvPermProgress != null) {
+                tvPermProgress.setText("已就绪 " + readyCount + "/5");
+                if (readyCount == 5) {
+                    tvPermProgress.setBackgroundResource(R.drawable.bg_pill_green);
+                    tvPermProgress.setTextColor(Color.parseColor("#16A34A"));
+                } else {
+                    tvPermProgress.setBackgroundResource(R.drawable.bg_pill_amber);
+                    tvPermProgress.setTextColor(Color.parseColor("#D97706"));
+                }
+            }
+            if (tvOemTip != null) {
+                if (Build.VERSION.SDK_INT >= 33 && !a11y) {
+                    tvOemTip.setText("💡 Android 13+ 开启无障碍如遇「受限设置」灰色提示：请先点「系统应用信息 → 右上角⋮ → 允许受限设置」再开启。");
+                } else {
+                    tvOemTip.setText("💡 当前已识别为「" + HyperOsAdaptationHelper.getOemDisplayName()
+                            + "」设备：" + HyperOsAdaptationHelper.getOemKeepaliveGuideMessage());
+                }
+            }
+        }
+    }
+
+    private void updatePermRow(TextView statusTv, Button actionBtn, boolean granted,
+                               String okText, String missingText, String actionLabel) {
+        if (granted) {
+            statusTv.setText("✅ " + okText);
+            statusTv.setTextColor(Color.parseColor("#16A34A"));
+            actionBtn.setText("已就绪");
+        } else {
+            statusTv.setText("⚠️ " + missingText);
+            statusTv.setTextColor(Color.parseColor("#DC2626"));
+            actionBtn.setText(actionLabel);
+        }
+    }
+
+    private void renderAppList() {
+        List<UsageTracker.AppUsageItem> items = usageTracker.getTodayAppsSnapshot();
+        tvAppListHeader.setText("今日应用使用明细 (" + items.size() + " 款应用)");
+        layoutAppList.removeAllViews();
+
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("今日暂无应用使用记录，开启无障碍与 UsageStats 后将实时统计。");
+            empty.setTextColor(Color.parseColor("#6B7280"));
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            layoutAppList.addView(empty);
+            return;
+        }
+
+        JSONObject rules = session.getAppRules();
+        for (UsageTracker.AppUsageItem item : items) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            int padV = dp(8);
+            row.setPadding(0, padV, 0, padV);
+
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            left.setLayoutParams(leftLp);
+
+            JSONObject rule = rules.optJSONObject(item.packageName);
+            boolean disabled = rule != null && rule.optBoolean("disabled", false);
+            int appLimitMin = rule != null ? rule.optInt("daily_limit_minutes", rule.optInt("limit_minutes", 0)) : 0;
+
+            String titleText = item.appName;
+            if (disabled) {
+                titleText += "  [已禁用]";
+            } else if (appLimitMin > 0) {
+                titleText += "  [限" + appLimitMin + "分]";
+            }
+
+            TextView tvName = new TextView(this);
+            tvName.setText(titleText);
+            tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tvName.setTypeface(null, Typeface.BOLD);
+            tvName.setTextColor(disabled ? Color.parseColor("#DC2626") : Color.parseColor("#111827"));
+
+            String sub = item.packageName + " · 启动 " + item.launchCount + " 次";
+            if (item.blockedCount > 0) {
+                sub += " · 拦截 " + item.blockedCount + " 次";
+            }
+            TextView tvSub = new TextView(this);
+            tvSub.setText(sub);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tvSub.setTextColor(Color.parseColor("#6B7280"));
+
+            left.addView(tvName);
+            left.addView(tvSub);
+
+            TextView tvTime = new TextView(this);
+            tvTime.setText(formatDuration(item.durationSeconds));
+            tvTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tvTime.setTypeface(null, Typeface.BOLD);
+            tvTime.setTextColor(Color.parseColor("#2563EB"));
+
+            row.addView(left);
+            row.addView(tvTime);
+            layoutAppList.addView(row);
+
+            View divider = new View(this);
+            divider.setBackgroundColor(Color.parseColor("#F3F4F6"));
+            layoutAppList.addView(divider, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        }
+    }
+
+    private void showAutostartGuideAndOpen() {
+        if (!HyperOsAdaptationHelper.isIgnoringBatteryOptimizations(this)) {
+            HyperOsAdaptationHelper.openBatteryOptimizationRequest(this);
+            return;
+        }
+        if (BuildConfig.IS_UNIVERSAL_EDITION) {
+            new AlertDialog.Builder(this)
+                    .setTitle(HyperOsAdaptationHelper.getOemKeepaliveGuideTitle())
+                    .setMessage(HyperOsAdaptationHelper.getOemKeepaliveGuideMessage())
+                    .setPositiveButton("打开后台自启动管理", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            HyperOsAdaptationHelper.openOemAutostartSettings(MainActivity.this);
+                            renderPermissionStatuses();
+                        }
+                    })
+                    .setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("HyperOS 1.0 自启动与省电配置")
+                .setMessage("小米 10 (umi) 建议同时打开「自启动」开关，并将省电策略设为「无限制」，确保守护服务不被系统清理。")
+                .setPositiveButton("打开自启动管理", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        HyperOsAdaptationHelper.openXiaomiAutostartSettings(MainActivity.this);
+                        renderPermissionStatuses();
+                    }
+                })
+                .setNeutralButton("打开省电设置", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        HyperOsAdaptationHelper.openBatteryOptimizationRequest(MainActivity.this);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showServerUrlDialog() {
+        final EditText input = new EditText(this);
+        input.setText(session.getServerBaseUrl());
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("服务器地址")
+                .setView(input)
+                .setPositiveButton("保存并同步", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        session.setServerBaseUrl(input.getText().toString());
+                        renderDashboard();
+                        MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void sendNotifyParentRequest() {
+        Toast.makeText(this, "正在发送微信通知给家长...", Toast.LENGTH_SHORT).show();
+        final String fgPkg = usageTracker.getActivePackage();
+        final String fgApp = usageTracker.getActiveAppName();
+        final int used = Math.max(usageTracker.getTodayTotalSeconds(), session.getServerTodayTotalSeconds());
+        final int limit = session.getDailyLimitMinutes();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final ApiClient.ApiResult res = apiClient.requestUnlock(
+                        "孩子在主界面申请家长查看或调整管控权限", fgPkg, fgApp, used, limit);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this,
+                                res.success ? "✅ 已向家长微信发送通知" : ("⚠️ " + res.message),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void showParentPasswordDialog() {
+        String phone = session.getUserPhone();
+        String maskedPhone = (!TextUtils.isEmpty(phone) && phone.length() >= 7)
+                ? phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4)
+                : (TextUtils.isEmpty(phone) ? "家长绑定手机" : phone);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), 0);
+
+        final TextView tvHint = new TextView(this);
+        tvHint.setText("将调用登登云端短信验证服务向 " + maskedPhone + " 发送验证码。验证成功后可解锁设备并授予 3 分钟系统设置操作权限。");
+        tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvHint.setTextColor(Color.parseColor("#4B5563"));
+        box.addView(tvHint);
+
+        LinearLayout codeRow = new LinearLayout(this);
+        codeRow.setOrientation(LinearLayout.HORIZONTAL);
+        codeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(10);
+        box.addView(codeRow, rowLp);
+
+        final EditText input = new EditText(this);
+        input.setHint("输入短信验证码");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        codeRow.addView(input, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btnSendCode = new Button(this);
+        btnSendCode.setText("获取验证码");
+        btnSendCode.setAllCaps(false);
+        btnSendCode.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnSendCode.setTextColor(Color.WHITE);
+        btnSendCode.setBackgroundResource(R.drawable.bg_btn_primary);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(dp(96), dp(38));
+        sendLp.leftMargin = dp(8);
+        codeRow.addView(btnSendCode, sendLp);
+
+        btnSendCode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                btnSendCode.setEnabled(false);
+                btnSendCode.setText("发送中...");
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final ApiClient.ApiResult res = apiClient.sendParentSmsCode();
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (res.success) {
+                                    Toast.makeText(MainActivity.this, "✅ 短信验证码已发送", Toast.LENGTH_SHORT).show();
+                                    startDialogCodeCountdown(btnSendCode, 60);
+                                } else {
+                                    btnSendCode.setEnabled(true);
+                                    btnSendCode.setText("获取验证码");
+                                    Toast.makeText(MainActivity.this, "⚠️ " + res.message, Toast.LENGTH_LONG).show();
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle("📱 家长短信验证")
+                .setView(box)
+                .setPositiveButton("验证并解锁/授权设置", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        verifyParentSmsCode(input.getText().toString().trim(), false);
+                    }
+                })
+                .setNeutralButton("验证并退出登录", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        verifyParentSmsCode(input.getText().toString().trim(), true);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void startDialogCodeCountdown(final Button btn, final int sec) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (sec <= 0) {
+            btn.setEnabled(true);
+            btn.setText("重新获取");
+            return;
+        }
+        btn.setText(sec + "s");
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                startDialogCodeCountdown(btn, sec - 1);
+            }
+        }, 1000L);
+    }
+
+    private void verifyParentSmsCode(final String code, final boolean logoutAfter) {
+        if (TextUtils.isEmpty(code)) {
+            Toast.makeText(this, "请输入短信验证码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final ApiClient.ApiResult res = apiClient.verifyParentSmsCode(code, !logoutAfter);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (res.success) {
+                            if (logoutAfter) {
+                                session.clearSession();
+                                AppControlAccessibilityService.refreshFromService();
+                                stopService(new Intent(MainActivity.this, MonitorForegroundService.class));
+                                Toast.makeText(MainActivity.this, "已验证家长短信并退出登录", Toast.LENGTH_SHORT).show();
+                                goToLogin();
+                            } else {
+                                AppControlAccessibilityService.refreshFromService();
+                                renderDashboard();
+                                MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                                Toast.makeText(MainActivity.this, "✅ 短信验证成功！已解锁并授权设置 3 分钟", Toast.LENGTH_LONG).show();
+                            }
+                        } else {
+                            Toast.makeText(MainActivity.this, "❌ " + res.message, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void stopWechatBindPolling() {
+        if (activeBindPollRunnable != null) {
+            uiHandler.removeCallbacks(activeBindPollRunnable);
+            activeBindPollRunnable = null;
+        }
+    }
+
+    private void refreshWechatMpBindingStatus() {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                apiClient.getWechatMpInfo();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        renderWechatMpButton();
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderWechatMpButton() {
+        if (btnWechatMpBind == null) {
+            return;
+        }
+        if (session.isWxMpBound()) {
+            btnWechatMpBind.setText("✅ 已绑定「登登集合」服务号（点此查看 / 换绑）");
+            btnWechatMpBind.setTextColor(Color.parseColor("#16A34A"));
+            btnWechatMpBind.setBackgroundResource(R.drawable.bg_pill_green);
+        } else {
+            btnWechatMpBind.setText("💬 关注并绑定「登登集合」服务号（未绑定 · 点此扫码）");
+            btnWechatMpBind.setTextColor(Color.parseColor("#D97706"));
+            btnWechatMpBind.setBackgroundResource(R.drawable.bg_pill_amber);
+        }
+    }
+
+    private void showWechatMpBindDialog() {
+        ScrollView scrollView = new ScrollView(this);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(18), dp(10), dp(18), dp(8));
+        scrollView.addView(container);
+
+        final TextView tvStatus = new TextView(this);
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvStatus.setTypeface(null, Typeface.BOLD);
+        container.addView(tvStatus);
+
+        final ImageView ivQr = new ImageView(this);
+        LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(dp(210), dp(210));
+        qrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        qrLp.topMargin = dp(12);
+        ivQr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ivQr.setVisibility(View.GONE);
+        container.addView(ivQr, qrLp);
+
+        TextView tvGuide = new TextView(this);
+        tvGuide.setText(
+                "📌 关注绑定服务号入口：\n"
+                        + "1. 家长用自己手机微信「扫一扫」上方二维码，关注「登登集合」即可自动绑定；\n"
+                        + "2. 也可在「登登AI大屏」关注并绑定您的账户；\n"
+                        + "3. 绑定后在公众号发送「孩子手机使用 / 手机时长 / 手机管控 / 查看孩子手机」，随时获取控制页面！"
+        );
+        tvGuide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvGuide.setTextColor(Color.parseColor("#4B5563"));
+        LinearLayout.LayoutParams guideLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        guideLp.topMargin = dp(10);
+        container.addView(tvGuide, guideLp);
+
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(12);
+        container.addView(actionRow, rowLp);
+
+        final Button btnLoadQr = new Button(this);
+        btnLoadQr.setText(session.isWxMpBound() ? "重新扫码换绑" : "获取关注二维码");
+        btnLoadQr.setAllCaps(false);
+        btnLoadQr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnLoadQr.setTextColor(Color.WHITE);
+        btnLoadQr.setBackgroundResource(R.drawable.bg_btn_primary);
+        actionRow.addView(btnLoadQr, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        final Button btnRefreshBind = new Button(this);
+        btnRefreshBind.setText("刷新绑定状态");
+        btnRefreshBind.setAllCaps(false);
+        btnRefreshBind.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnRefreshBind.setTextColor(Color.parseColor("#2563EB"));
+        btnRefreshBind.setBackgroundResource(R.drawable.bg_btn_secondary);
+        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        refLp.leftMargin = dp(8);
+        actionRow.addView(btnRefreshBind, refLp);
+
+        final String[] currentBindToken = new String[]{""};
+        final boolean[] dialogOpen = new boolean[]{true};
+
+        final Runnable updateBoundHeader = new Runnable() {
+            @Override
+            public void run() {
+                if (session.isWxMpBound()) {
+                    String oid = session.getWxMpOpenId();
+                    String masked = (!TextUtils.isEmpty(oid) && oid.length() > 10)
+                            ? (oid.substring(0, 6) + "..." + oid.substring(oid.length() - 4))
+                            : oid;
+                    tvStatus.setText("✅ 已绑定「登登集合」服务号"
+                            + (!TextUtils.isEmpty(masked) ? (" (" + masked + ")") : ""));
+                    tvStatus.setTextColor(Color.parseColor("#16A34A"));
+                } else {
+                    tvStatus.setText("⚠️ 尚未绑定微信服务号 · 请使用家长微信扫一扫下方二维码");
+                    tvStatus.setTextColor(Color.parseColor("#D97706"));
+                }
+            }
+        };
+        updateBoundHeader.run();
+
+        final Runnable startPolling = new Runnable() {
+            @Override
+            public void run() {
+                stopWechatBindPolling();
+                if (!dialogOpen[0] || TextUtils.isEmpty(currentBindToken[0])) {
+                    return;
+                }
+                final String tokenSnapshot = currentBindToken[0];
+                activeBindPollRunnable = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!dialogOpen[0] || isFinishing() || isDestroyed()) {
+                            stopWechatBindPolling();
+                            return;
+                        }
+                        executor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                final ApiClient.ApiResult pollRes = apiClient.pollWechatMpBindStatus(tokenSnapshot);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (!dialogOpen[0] || isFinishing() || isDestroyed()) {
+                                            return;
+                                        }
+                                        if (pollRes.success && pollRes.data != null) {
+                                            String status = pollRes.data.optString("status", "");
+                                            boolean bound = pollRes.data.optBoolean("bound", false)
+                                                    || "confirmed".equalsIgnoreCase(status);
+                                            if (bound) {
+                                                stopWechatBindPolling();
+                                                updateBoundHeader.run();
+                                                tvStatus.setText("🎉 服务号绑定成功！在公众号发「手机管控」可随时查看与控制");
+                                                tvStatus.setTextColor(Color.parseColor("#16A34A"));
+                                                btnLoadQr.setText("重新扫码换绑");
+                                                renderWechatMpButton();
+                                                MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                                                Toast.makeText(MainActivity.this, "✅ 微信服务号绑定成功！", Toast.LENGTH_LONG).show();
+                                                return;
+                                            }
+                                            if ("expired".equalsIgnoreCase(status)) {
+                                                stopWechatBindPolling();
+                                                tvStatus.setText("⌛ 二维码已过期，请点击「获取关注二维码」刷新");
+                                                tvStatus.setTextColor(Color.parseColor("#DC2626"));
+                                                return;
+                                            }
+                                        }
+                                        if (dialogOpen[0] && activeBindPollRunnable != null) {
+                                            uiHandler.postDelayed(activeBindPollRunnable, 3000L);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                };
+                uiHandler.postDelayed(activeBindPollRunnable, 3000L);
+            }
+        };
+
+        final Runnable fetchAndRenderQr = new Runnable() {
+            @Override
+            public void run() {
+                stopWechatBindPolling();
+                btnLoadQr.setEnabled(false);
+                tvStatus.setText("正在生成「登登集合」服务号关注二维码...");
+                tvStatus.setTextColor(Color.parseColor("#2563EB"));
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final ApiClient.ApiResult res = apiClient.createWechatMpBindQrCode();
+                        Bitmap bmp = null;
+                        String qrUrl = "";
+                        String bindToken = "";
+                        if (res.success && res.data != null) {
+                            qrUrl = res.data.optString("qrImageUrl", "");
+                            bindToken = res.data.optString("bindToken", "");
+                            bmp = apiClient.downloadBitmap(qrUrl);
+                        }
+                        final Bitmap finalBmp = bmp;
+                        final String finalToken = bindToken;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!dialogOpen[0] || isFinishing() || isDestroyed()) {
+                                    return;
+                                }
+                                btnLoadQr.setEnabled(true);
+                                if (res.success && finalBmp != null && !TextUtils.isEmpty(finalToken)) {
+                                    currentBindToken[0] = finalToken;
+                                    ivQr.setImageBitmap(finalBmp);
+                                    ivQr.setVisibility(View.VISIBLE);
+                                    tvStatus.setText("请用家长微信「扫一扫」关注「登登集合」即自动完成绑定");
+                                    tvStatus.setTextColor(Color.parseColor("#2563EB"));
+                                    startPolling.run();
+                                } else {
+                                    tvStatus.setText("⚠️ 获取二维码失败："
+                                            + (res.success ? "图片加载失败，请重试或前往登登AI大屏扫码" : res.message));
+                                    tvStatus.setTextColor(Color.parseColor("#DC2626"));
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        };
+
+        btnLoadQr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchAndRenderQr.run();
+            }
+        });
+
+        btnRefreshBind.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                btnRefreshBind.setEnabled(false);
+                executor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final ApiClient.ApiResult infoRes = apiClient.getWechatMpInfo();
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!dialogOpen[0] || isFinishing() || isDestroyed()) {
+                                    return;
+                                }
+                                btnRefreshBind.setEnabled(true);
+                                updateBoundHeader.run();
+                                renderWechatMpButton();
+                                if (session.isWxMpBound()) {
+                                    stopWechatBindPolling();
+                                    Toast.makeText(MainActivity.this, "✅ 已确认绑定服务号", Toast.LENGTH_SHORT).show();
+                                } else if (!infoRes.success) {
+                                    Toast.makeText(MainActivity.this, "⚠️ " + infoRes.message, Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("💬 关注并绑定「登登集合」服务号")
+                .setView(scrollView)
+                .setNegativeButton("关闭", null)
+                .create();
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                dialogOpen[0] = false;
+                stopWechatBindPolling();
+            }
+        });
+        dialog.show();
+
+        if (!session.isWxMpBound()) {
+            fetchAndRenderQr.run();
+        }
+    }
+
+    private void goToLogin() {
+        Intent intent = new Intent(this, LoginActivity.class);
+        startActivity(intent);
+        finish();
+    }
+
+    private int dp(int val) {
+        return Math.round(val * getResources().getDisplayMetrics().density);
+    }
+
+    private static String formatDuration(int totalSeconds) {
+        if (totalSeconds <= 0) {
+            return "0秒";
+        }
+        int hours = totalSeconds / 3600;
+        int minutes = (totalSeconds % 3600) / 60;
+        int seconds = totalSeconds % 60;
+        if (hours > 0) {
+            return hours + "小时" + minutes + "分";
+        }
+        if (minutes > 0) {
+            return minutes + "分" + seconds + "秒";
+        }
+        return seconds + "秒";
+    }
+}
