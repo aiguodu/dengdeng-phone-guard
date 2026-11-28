@@ -1,6 +1,7 @@
 package cn.aidengdeng.xbapp.helper;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
 import android.app.AppOpsManager;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
@@ -94,21 +95,50 @@ public class HyperOsAdaptationHelper {
         }
     }
 
-    public static void openDeviceAdminActivation(Context context) {
-        if (!isDeviceAdminActive(context)) {
-            SessionManager.getInstance(context).grantParentSettingsPass(30_000L);
+    public static boolean launchDeviceAdminActivationForResult(Activity activity, int requestCode) {
+        if (activity == null) {
+            return false;
         }
-        ComponentName admin = new ComponentName(context, GuardDeviceAdminReceiver.class);
+        if (!isDeviceAdminActive(activity)) {
+            SessionManager.getInstance(activity).grantParentSettingsPass(45_000L);
+        }
+        ComponentName admin = new ComponentName(activity, GuardDeviceAdminReceiver.class);
         Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
         intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin);
         intent.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                 "激活设备管理器后可防止「登登自律管控」被孩子在桌面长按直接卸载。");
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (!startSafely(context, intent)) {
-            Intent fallback = new Intent(Settings.ACTION_SECURITY_SETTINGS);
-            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startSafely(context, fallback);
+        try {
+            PackageManager pm = activity.getPackageManager();
+            if (intent.resolveActivity(pm) != null) {
+                activity.startActivityForResult(intent, requestCode);
+                return true;
+            }
+        } catch (Throwable ignored) {
         }
+        return false;
+    }
+
+    public static void openDeviceAdminActivation(Context context) {
+        if (context instanceof Activity) {
+            if (launchDeviceAdminActivationForResult((Activity) context, 102)) {
+                return;
+            }
+        }
+        openSystemSettingsForDeviceAdmin(context);
+    }
+
+    public static boolean openSystemSettingsForDeviceAdmin(Context context) {
+        if (!isDeviceAdminActive(context)) {
+            SessionManager.getInstance(context).grantParentSettingsPass(60_000L);
+        }
+        Intent settings = new Intent(Settings.ACTION_SETTINGS);
+        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (startSafely(context, settings)) {
+            return true;
+        }
+        Intent fallback = new Intent(Settings.ACTION_SECURITY_SETTINGS);
+        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return startSafely(context, fallback);
     }
 
     public static boolean isUsageStatsGranted(Context context) {

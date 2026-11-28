@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -50,6 +51,7 @@ import cn.aidengdeng.xbapp.tracker.UsageTracker;
  */
 public class MainActivity extends Activity {
     private static final int REQ_POST_NOTIFICATIONS = 101;
+    private static final int REQ_DEVICE_ADMIN = 102;
 
     private SessionManager session;
     private ApiClient apiClient;
@@ -80,6 +82,8 @@ public class MainActivity extends Activity {
     private Button btnPermDeviceAdmin;
     private Button btnWechatMpBind;
     private Runnable activeBindPollRunnable;
+    private long deviceAdminLaunchElapsedMs = 0L;
+    private boolean deviceAdminDirectFailedOrCanceled = false;
 
     private TextView tvAppListHeader;
     private LinearLayout layoutAppList;
@@ -173,6 +177,64 @@ public class MainActivity extends Activity {
         stopWechatBindPolling();
         executor.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DEVICE_ADMIN) {
+            renderPermissionStatuses();
+            if (HyperOsAdaptationHelper.isDeviceAdminActive(this)) {
+                deviceAdminDirectFailedOrCanceled = false;
+                session.clearSetupPassIfShort();
+                Toast.makeText(this, "✅ 设备管理器防卸载保护已激活", Toast.LENGTH_SHORT).show();
+            } else {
+                long elapsed = SystemClock.elapsedRealtime() - deviceAdminLaunchElapsedMs;
+                deviceAdminDirectFailedOrCanceled = true;
+                if (elapsed < 1500L) {
+                    showDeviceAdminManualGuideDialog();
+                } else {
+                    Toast.makeText(this,
+                            "未完成激活；若系统限制无法直接开启，可再次点击查看手动开启步骤",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        }
+    }
+
+    private void tryLaunchDeviceAdminDirect() {
+        deviceAdminLaunchElapsedMs = SystemClock.elapsedRealtime();
+        boolean launched = HyperOsAdaptationHelper.launchDeviceAdminActivationForResult(MainActivity.this, REQ_DEVICE_ADMIN);
+        if (!launched) {
+            deviceAdminDirectFailedOrCanceled = true;
+            showDeviceAdminManualGuideDialog();
+        }
+    }
+
+    private void showDeviceAdminManualGuideDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("🛡️ 手动激活设备管理器（防卸载保护）")
+                .setMessage(
+                        "如因系统限制无法直接弹出设备管理器激活页，请按以下步骤手动开启：\n\n"
+                                + "1. 点击下方「打开系统设置」进入手机设置\n"
+                                + "2. 在顶部搜索框搜索「设备管理器」（或「设备管理应用」）\n"
+                                + "3. 在列表中找到「登登自律管控」并点击进入\n"
+                                + "4. 选择「允许 / 激活」，等待安全倒计时结束后点击「允许 / 确定保存」即可"
+                )
+                .setPositiveButton("打开系统设置", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        HyperOsAdaptationHelper.openSystemSettingsForDeviceAdmin(MainActivity.this);
+                    }
+                })
+                .setNeutralButton("重试直接弹起", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        tryLaunchDeviceAdminDirect();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -322,7 +384,12 @@ public class MainActivity extends Activity {
                             Toast.LENGTH_LONG).show();
                     return;
                 }
-                HyperOsAdaptationHelper.openDeviceAdminActivation(MainActivity.this);
+                if (!HyperOsAdaptationHelper.isDeviceAdminActive(MainActivity.this)
+                        && deviceAdminDirectFailedOrCanceled) {
+                    showDeviceAdminManualGuideDialog();
+                    return;
+                }
+                tryLaunchDeviceAdminDirect();
             }
         });
     }
@@ -438,7 +505,7 @@ public class MainActivity extends Activity {
         boolean deviceAdminActive = HyperOsAdaptationHelper.isDeviceAdminActive(this);
         updatePermRow(tvPermDeviceAdminStatus, btnPermDeviceAdmin, deviceAdminActive,
                 "已激活 · 禁止桌面长按直接卸载",
-                "未激活 · 点击激活设备管理器防卸载",
+                "未激活 · 点击激活（若系统限制可按指引手动开启）",
                 "去激活");
 
         if (BuildConfig.IS_UNIVERSAL_EDITION) {
