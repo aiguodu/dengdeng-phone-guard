@@ -327,6 +327,12 @@ public class AppControlAccessibilityService extends AccessibilityService {
         public void run() {
             try {
                 updatePomodoroTick();
+                if (session != null && session.isLoggedIn()) {
+                    session.noteNetworkConnectivity(session.isNetworkAvailable());
+                    if (session.checkAndApplyAutoUnlockIfExpired()) {
+                        MonitorForegroundService.requestImmediateSync(AppControlAccessibilityService.this);
+                    }
+                }
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                 boolean interactive = pm == null || pm.isInteractive();
                 if (!interactive || isSystemKeyguardLocked()) {
@@ -833,6 +839,9 @@ public class AppControlAccessibilityService extends AccessibilityService {
             } else {
                 reason = baseReason;
             }
+            if (session.shouldRelaxNotificationShadeForNetwork()) {
+                reason += "\n📶 已断网/失联超 5 分钟，已放开下拉通知栏方便重新联网；也可输入 8 位离线应急码解锁";
+            }
 
             if (!TextUtils.isEmpty(pkg) && !LAUNCHER_PACKAGES.contains(pkg) && !getPackageName().equals(pkg)) {
                 recordBlockedSafely(pkg);
@@ -1323,6 +1332,10 @@ public class AppControlAccessibilityService extends AccessibilityService {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return;
         }
+        // After 5+ minutes offline / unable to reach server, relax notification shade dismissal so users can reconnect network
+        if (session != null && session.shouldRelaxNotificationShadeForNetwork()) {
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         if (now - lastShadeDismissElapsedMs > 500L) {
             lastShadeDismissElapsedMs = now;
@@ -1654,7 +1667,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
         lockControlsContainer.addView(smsHeaderRow, phLp);
 
         TextView smsHeader = new TextView(this);
-        smsHeader.setText("📱 家长短信验证码解封 & 解锁设置");
+        smsHeader.setText("📱 家长短信码 / 8位离线应急码解封");
         smsHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         smsHeader.setTextColor(Color.parseColor("#374151"));
         smsHeader.setTypeface(null, Typeface.BOLD);
@@ -1954,7 +1967,23 @@ public class AppControlAccessibilityService extends AccessibilityService {
                 final String code = smsCodeBuffer.toString().trim();
                 if (TextUtils.isEmpty(code)) {
                     setSmsKeypadExpanded(true);
-                    setFeedback("请先获取并用数字小键盘输入家长短信验证码");
+                    setFeedback("请输入家长短信验证码或 8 位离线应急恢复码");
+                    return;
+                }
+                // Pure offline 8-digit one-time recovery code path (works even without network or server)
+                if (code.length() == 8 && session.consumeOfflineRecoveryCode(code)) {
+                    int remaining = session.getRemainingRecoveryCodeCount();
+                    smsCodeBuffer.setLength(0);
+                    setSmsKeypadExpanded(false);
+                    Intent updateIntent = new Intent(MonitorForegroundService.ACTION_SYNC_UPDATED);
+                    updateIntent.setPackage(getPackageName());
+                    sendBroadcast(updateIntent);
+                    MonitorForegroundService.requestImmediateSync(AppControlAccessibilityService.this);
+                    currentOverlayMode = OverlayMode.NONE;
+                    evaluatePolicy(currentForegroundPkg, false);
+                    Toast.makeText(AppControlAccessibilityService.this,
+                            "✅ 离线应急码验证成功（该码已作废，剩余 " + remaining + " 个），已解锁并放行设置 3 分钟",
+                            Toast.LENGTH_LONG).show();
                     return;
                 }
                 setFeedback("正在校验短信验证码...");
@@ -1980,6 +2009,14 @@ public class AppControlAccessibilityService extends AccessibilityService {
                                     } else {
                                         setFeedback("✅ 短信验证成功！如为单应用禁用请在微信端开启。");
                                     }
+                                } else if (res.unauthorized && !session.isLocked()) {
+                                    smsCodeBuffer.setLength(0);
+                                    setSmsKeypadExpanded(false);
+                                    currentOverlayMode = OverlayMode.NONE;
+                                    evaluatePolicy(currentForegroundPkg, false);
+                                    Toast.makeText(AppControlAccessibilityService.this,
+                                            "⚠️ 登录凭证已失效，已触发防死锁熔断并解除锁屏，请家长重新登录",
+                                            Toast.LENGTH_LONG).show();
                                 } else {
                                     setFeedback("❌ " + res.message);
                                 }

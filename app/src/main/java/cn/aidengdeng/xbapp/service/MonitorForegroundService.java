@@ -113,6 +113,11 @@ public class MonitorForegroundService extends Service {
             return;
         }
         try {
+            session.noteNetworkConnectivity(session.isNetworkAvailable());
+            if (session.checkAndApplyAutoUnlockIfExpired()) {
+                AppControlAccessibilityService.refreshFromService();
+            }
+
             usageTracker.calibrateWithUsageStats();
 
             boolean a11y = HyperOsAdaptationHelper.isAccessibilityEnabled(this);
@@ -135,10 +140,26 @@ public class MonitorForegroundService extends Service {
             payload.put("usage_date", usageTracker.getTrustedBeijingDateStr());
             payload.put("usage_reset_version", session.getAppliedUsageResetVersion());
             payload.put("apps", usageTracker.buildSyncAppsJsonArray());
+            payload.put("remaining_recovery_codes", session.getRemainingRecoveryCodeCount());
+
+            if (session.hasPendingClientUnlockSync()) {
+                String unlockReason = session.getPendingUnlockReason();
+                long unlockAtMs = session.getPendingUnlockAtMs();
+                payload.put("client_auto_unlocked", true);
+                payload.put("client_unlock_reason", unlockReason);
+                payload.put("client_unlocked_at", SessionManager.formatIsoUtcMillis(
+                        unlockAtMs > 0L ? unlockAtMs : session.getTrustedNowMillis()));
+                payload.put("request_server_unlock", true);
+                // Also report to dedicated client-unlock endpoint (gracefully ignored if server uses /sync only)
+                apiClient.reportClientAutoUnlock(unlockReason, unlockAtMs);
+            }
 
             ApiClient.ApiResult res = apiClient.syncDevice(payload);
             if (res.success) {
                 usageTracker.applyServerResetIfNeeded();
+                if (session.needsRecoveryCodesWechatPush()) {
+                    apiClient.pushRecoveryCodesToWechat();
+                }
                 session.setLastSyncMessage("同步正常 · " + usageTracker.getTrustedBeijingTimestampStr().substring(11, 19));
                 AppControlAccessibilityService.refreshFromService();
 
@@ -150,6 +171,9 @@ public class MonitorForegroundService extends Service {
                 updateNotification(statusText);
             } else {
                 session.setLastSyncMessage("同步失败: " + res.message);
+                if (!session.isLocked()) {
+                    AppControlAccessibilityService.refreshFromService();
+                }
             }
 
             Intent broadcast = new Intent(ACTION_SYNC_UPDATED);

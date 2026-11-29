@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.text.TextUtils;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -100,7 +101,10 @@ public class ApiClient {
     public ApiResult syncDevice(JSONObject payload) {
         ApiResult res = request("POST", "/api/phone-control/device/sync", payload, true);
         if (res.success && res.data != null) {
+            session.recordSyncSuccess();
             session.updatePolicyFromServer(res.data);
+        } else {
+            session.recordSyncFailure(res.unauthorized);
         }
         return res;
     }
@@ -108,9 +112,56 @@ public class ApiClient {
     public ApiResult fetchPolicy() {
         ApiResult res = request("GET", "/api/phone-control/device/policy", null, true);
         if (res.success && res.data != null) {
+            session.recordSyncSuccess();
             session.updatePolicyFromServer(res.data);
+        } else {
+            session.recordSyncFailure(res.unauthorized);
         }
         return res;
+    }
+
+    public ApiResult reportClientAutoUnlock(String reason, long unlockedAtMs) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("device_id", session.getDeviceId());
+            body.put("device_name", session.getDeviceName());
+            body.put("reason", !TextUtils.isEmpty(reason) ? reason : "max_24h_exceeded");
+            body.put("unlocked_at", SessionManager.formatIsoUtcMillis(unlockedAtMs > 0L ? unlockedAtMs : session.getTrustedNowMillis()));
+            body.put("is_locked", 0);
+            body.put("remaining_recovery_codes", session.getRemainingRecoveryCodeCount());
+            ApiResult res = request("POST", "/api/phone-control/device/client-unlock", body, true);
+            if (res.success) {
+                session.clearPendingClientUnlockSync();
+                if (res.data != null && res.data.has("is_locked")) {
+                    session.updatePolicyFromServer(res.data);
+                }
+            }
+            return res;
+        } catch (Exception e) {
+            return errorResult(e);
+        }
+    }
+
+    public ApiResult pushRecoveryCodesToWechat() {
+        try {
+            JSONArray codes = session.getUnusedRecoveryCodesArray();
+            if (codes.length() == 0) {
+                return new ApiResult(false, 0, false, "暂无可用离线应急恢复码", null, null);
+            }
+            JSONObject body = new JSONObject();
+            body.put("device_id", session.getDeviceId());
+            body.put("device_name", session.getDeviceName());
+            body.put("recovery_codes", codes);
+            body.put("total_count", SessionManager.RECOVERY_CODE_COUNT);
+            body.put("unused_count", codes.length());
+            ApiResult res = request("POST", "/api/phone-control/device/push-recovery-codes", body, true);
+            if (res.success) {
+                session.markRecoveryCodesPushedToWechat();
+            }
+            return res;
+        } catch (Exception e) {
+            return errorResult(e);
+        }
     }
 
     public ApiResult requestUnlock(String reason, String fgPkg, String fgApp, int todaySeconds, int dailyLimitMinutes) {
@@ -155,10 +206,12 @@ public class ApiClient {
             body.put("device_id", session.getDeviceId());
             ApiResult res = request("POST", "/api/phone-control/device/verify-parent-code", body, true);
             if (res.success) {
+                session.recordSyncSuccess();
                 int passSec = res.data != null ? res.data.optInt("settings_pass_seconds", 180) : 180;
                 session.grantParentSettingsPass(Math.max(60, passSec) * 1000L);
                 if (unlock) {
                     session.setLocked(false);
+                    session.clearPendingClientUnlockSync();
                     JSONObject policyObj = res.data != null ? res.data.optJSONObject("policy") : null;
                     if (policyObj != null) {
                         session.updatePolicyFromServer(policyObj);
@@ -166,6 +219,8 @@ public class ApiClient {
                         session.updatePolicyFromServer(res.data);
                     }
                 }
+            } else if (res.unauthorized) {
+                session.recordSyncFailure(true);
             }
             return res;
         } catch (Exception e) {
@@ -205,6 +260,9 @@ public class ApiClient {
         }
     }
 
+    private static final int MAX_RESPONSE_CHARS = 512 * 1024;
+    private static final int MAX_BITMAP_BYTES = 2 * 1024 * 1024;
+
     public Bitmap downloadBitmap(String imageUrl) {
         if (TextUtils.isEmpty(imageUrl)) {
             return null;
@@ -212,13 +270,33 @@ public class ApiClient {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(imageUrl);
+            String protocol = url.getProtocol() != null ? url.getProtocol().toLowerCase() : "";
+            if (!"https".equals(protocol)) {
+                return null;
+            }
             conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                int contentLength = conn.getContentLength();
+                if (contentLength > MAX_BITMAP_BYTES) {
+                    return null;
+                }
                 try (InputStream is = conn.getInputStream()) {
-                    return BitmapFactory.decodeStream(is);
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_BITMAP_BYTES) {
+                            return null;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                    byte[] data = baos.toByteArray();
+                    return BitmapFactory.decodeByteArray(data, 0, data.length);
                 }
             }
         } catch (Throwable ignored) {
@@ -236,6 +314,7 @@ public class ApiClient {
             String fullUrl = session.getServerBaseUrl() + path;
             URL url = new URL(fullUrl);
             conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod(method);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -287,9 +366,14 @@ public class ApiClient {
         }
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
+            char[] buf = new char[4096];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                if (sb.length() + n > MAX_RESPONSE_CHARS) {
+                    sb.append(buf, 0, Math.max(0, MAX_RESPONSE_CHARS - sb.length()));
+                    break;
+                }
+                sb.append(buf, 0, n);
             }
             return sb.toString();
         } catch (Exception e) {

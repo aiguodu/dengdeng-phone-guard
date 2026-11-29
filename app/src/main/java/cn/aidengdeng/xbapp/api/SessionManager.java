@@ -3,18 +3,27 @@ package cn.aidengdeng.xbapp.api;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.lang.reflect.Method;
+import java.net.URL;
+import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -26,6 +35,13 @@ import cn.aidengdeng.xbapp.BuildConfig;
  */
 public class SessionManager {
     public static final String DEFAULT_BASE_URL = "https://b.aidengdeng.cn";
+    public static final String OFFICIAL_HOST = "b.aidengdeng.cn";
+    public static final long MAX_LOCK_DURATION_MS = 24L * 60L * 60L * 1000L;
+    public static final long OFFLINE_SHADE_RELAX_MS = 5L * 60L * 1000L;
+    public static final int CONSECUTIVE_401_UNLOCK_THRESHOLD = 3;
+    public static final int MAX_LOCK_REASON_LENGTH = 80;
+    public static final int RECOVERY_CODE_COUNT = 6;
+
     private static final String PREF_NAME = "xbapp_session";
 
     private static final String KEY_BASE_URL = "server_base_url";
@@ -41,6 +57,9 @@ public class SessionManager {
     private static final String KEY_EFFECTIVE_LOCKED = "effective_locked";
     private static final String KEY_LOCK_REASON = "lock_reason";
     private static final String KEY_LOCK_UNTIL = "lock_until";
+    private static final String KEY_LOCK_UNTIL_MS = "lock_until_ms";
+    private static final String KEY_LOCK_STARTED_AT_MS = "lock_started_at_ms";
+    private static final String KEY_LOCK_SIGNATURE = "lock_signature";
     private static final String KEY_LOCK_DURATION_HOURS = "lock_duration_hours";
     private static final String KEY_LOCK_REMAINING_SECONDS = "lock_remaining_seconds";
     private static final String KEY_DAILY_LIMIT_MINUTES = "daily_limit_minutes";
@@ -63,6 +82,15 @@ public class SessionManager {
     private static final String KEY_WX_MP_BOUND = "wx_mp_bound";
     private static final String KEY_WX_MP_OPENID = "wx_mp_openid";
 
+    // Fail-safe & offline recovery keys
+    private static final String KEY_PENDING_CLIENT_UNLOCK = "pending_client_unlock";
+    private static final String KEY_PENDING_UNLOCK_REASON = "pending_client_unlock_reason";
+    private static final String KEY_PENDING_UNLOCK_AT_MS = "pending_client_unlock_at_ms";
+    private static final String KEY_PENDING_UNLOCK_SIGNATURE = "pending_client_unlock_signature";
+    private static final String KEY_RECOVERY_CODES_JSON = "offline_recovery_codes_json";
+    private static final String KEY_RECOVERY_CODES_PUSHED = "offline_recovery_codes_pushed";
+    private static final String KEY_RECOVERY_CODES_PUSHED_OPENID = "offline_recovery_codes_pushed_openid";
+
     private static volatile SessionManager instance;
     private final Context appContext;
     private final SharedPreferences prefs;
@@ -71,10 +99,14 @@ public class SessionManager {
     private volatile long syncedServerEpochMs = 0L;
     private volatile long syncedElapsedRealtimeMs = 0L;
     private volatile long passExpireElapsedRealtimeMs = 0L;
+    private volatile long lockStartedElapsedMs = 0L;
+    private volatile long offlineOrSyncFailSinceElapsedMs = 0L;
+    private volatile int consecutive401Count = 0;
 
     private SessionManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        ensureOfflineRecoveryCodesInitialized();
     }
 
     public static SessionManager getInstance(Context context) {
@@ -112,6 +144,47 @@ public class SessionManager {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         return trimmed;
+    }
+
+    /**
+     * Returns true when the URL points to a third-party / self-hosted server rather than the official host
+     * or local debug loopback addresses.
+     */
+    public static boolean isCustomServerUrl(String rawUrl) {
+        String normalized = normalizeBaseUrl(rawUrl);
+        try {
+            URL parsed = new URL(normalized);
+            String host = parsed.getHost() != null ? parsed.getHost().trim().toLowerCase(Locale.ROOT) : "";
+            if (OFFICIAL_HOST.equals(host) || "10.0.2.2".equals(host) || "127.0.0.1".equals(host) || "localhost".equals(host)) {
+                return false;
+            }
+            return !TextUtils.isEmpty(host);
+        } catch (Throwable ignored) {
+            return !DEFAULT_BASE_URL.equalsIgnoreCase(normalized);
+        }
+    }
+
+    /**
+     * Sanitizes and truncates server-provided lock_reason to at most MAX_LOCK_REASON_LENGTH chars.
+     */
+    public static String sanitizeLockReason(String raw) {
+        if (TextUtils.isEmpty(raw) || "null".equalsIgnoreCase(raw.trim())) {
+            return "";
+        }
+        String cleaned = raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+        while (cleaned.contains("  ")) {
+            cleaned = cleaned.replace("  ", " ");
+        }
+        if (cleaned.length() > MAX_LOCK_REASON_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_LOCK_REASON_LENGTH) + "…";
+        }
+        return cleaned;
+    }
+
+    public static String formatIsoUtcMillis(long epochMs) {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date(epochMs));
     }
 
     @SuppressLint("HardwareIds")
@@ -387,24 +460,20 @@ public class SessionManager {
         passExpireElapsedRealtimeMs = 0L;
     }
 
-    public void updatePolicyFromServer(JSONObject data) {
+    public synchronized void updatePolicyFromServer(JSONObject data) {
         if (data == null) {
             return;
         }
         boolean isLocked = data.optInt("is_locked", data.optBoolean("is_locked", false) ? 1 : 0) == 1
                 || data.optBoolean("is_locked", false);
         boolean timeExceeded = data.optBoolean("is_time_limit_exceeded", false);
-        // 到达每日设定时长不自动锁定手机，仅当家长/管理员开启锁定 (isLocked) 时锁定
-        boolean effectiveLocked = isLocked;
         int reminderMilestoneMin = data.optInt("reminder_milestone_minutes", 0);
-        String lockReason = data.optString("lock_reason", "");
-        if ("null".equalsIgnoreCase(lockReason)) {
-            lockReason = "";
-        }
+        String lockReason = sanitizeLockReason(data.optString("lock_reason", ""));
         String lockUntil = data.optString("lock_until", "");
         if ("null".equalsIgnoreCase(lockUntil)) {
             lockUntil = "";
         }
+        long parsedLockUntilMs = parseIsoUtcMillis(lockUntil);
         int lockDurationHours = data.optInt("lock_duration_hours", 0);
         int lockRemainingSeconds = data.optInt("lock_remaining_seconds", 0);
         int dailyLimit = data.optInt("daily_limit_minutes", 120);
@@ -418,6 +487,46 @@ public class SessionManager {
             syncedServerEpochMs = parsedServerMs;
             syncedElapsedRealtimeMs = SystemClock.elapsedRealtime();
         }
+
+        long nowMs = getTrustedNowMillis();
+        String incomingSig = lockUntil + "|" + lockDurationHours + "|" + lockReason;
+        boolean wasLocked = prefs.getBoolean(KEY_IS_LOCKED, false);
+        String prevSig = prefs.getString(KEY_LOCK_SIGNATURE, "");
+        long lockStartedAtMs = prefs.getLong(KEY_LOCK_STARTED_AT_MS, 0L);
+        boolean clearPendingUnlock = false;
+        String autoUnlockReason = null;
+
+        if (!isLocked) {
+            // Server confirmed unlocked
+            lockStartedAtMs = 0L;
+            lockStartedElapsedMs = 0L;
+            clearPendingUnlock = true;
+        } else {
+            // Check if server echoed an already-expired lock_until
+            if (parsedLockUntilMs > 0L && nowMs >= parsedLockUntilMs) {
+                isLocked = false;
+                autoUnlockReason = "lock_until_expired";
+            } else if (hasPendingClientUnlockSync()
+                    && TextUtils.equals(incomingSig, prefs.getString(KEY_PENDING_UNLOCK_SIGNATURE, ""))) {
+                // Keep unlocked locally until server processes our pending client auto-unlock
+                isLocked = false;
+            } else {
+                // Active valid lock (or new lock from parent)
+                clearPendingUnlock = true;
+                if (!wasLocked || lockStartedAtMs <= 0L || !TextUtils.equals(prevSig, incomingSig)) {
+                    lockStartedAtMs = nowMs;
+                    lockStartedElapsedMs = SystemClock.elapsedRealtime();
+                } else if (lockStartedElapsedMs <= 0L) {
+                    lockStartedElapsedMs = SystemClock.elapsedRealtime();
+                }
+                if ((nowMs - lockStartedAtMs) >= MAX_LOCK_DURATION_MS) {
+                    isLocked = false;
+                    autoUnlockReason = "max_24h_exceeded";
+                }
+            }
+        }
+
+        boolean effectiveLocked = isLocked;
 
         String appRulesJson = "{}";
         JSONObject rulesObj = data.optJSONObject("app_rules");
@@ -437,22 +546,36 @@ public class SessionManager {
                 .putInt(KEY_REMINDER_MILESTONE_MIN, reminderMilestoneMin)
                 .putString(KEY_LOCK_REASON, lockReason)
                 .putString(KEY_LOCK_UNTIL, lockUntil)
+                .putLong(KEY_LOCK_UNTIL_MS, parsedLockUntilMs)
+                .putLong(KEY_LOCK_STARTED_AT_MS, isLocked ? lockStartedAtMs : 0L)
+                .putString(KEY_LOCK_SIGNATURE, incomingSig)
                 .putInt(KEY_LOCK_DURATION_HOURS, lockDurationHours)
-                .putInt(KEY_LOCK_REMAINING_SECONDS, lockRemainingSeconds)
+                .putInt(KEY_LOCK_REMAINING_SECONDS, isLocked ? lockRemainingSeconds : 0)
                 .putInt(KEY_DAILY_LIMIT_MINUTES, dailyLimit)
                 .putInt(KEY_SERVER_TODAY_SECONDS, serverTodaySeconds)
                 .putInt(KEY_SERVER_USAGE_RESET_VER, serverResetVersion)
                 .putLong(KEY_SERVER_USAGE_RESET_AT_MS, serverResetAtMs)
                 .putString(KEY_APP_RULES_JSON, appRulesJson)
                 .putString(KEY_CONTROL_URL, "null".equalsIgnoreCase(controlUrl) ? "" : controlUrl)
-                .putLong(KEY_LAST_SYNC_AT, getTrustedNowMillis())
+                .putLong(KEY_LAST_SYNC_AT, nowMs)
                 .putLong(KEY_LAST_SERVER_EPOCH_MS, parsedServerMs > 0L ? parsedServerMs : prefs.getLong(KEY_LAST_SERVER_EPOCH_MS, 0L));
+
+        if (clearPendingUnlock) {
+            editor.putBoolean(KEY_PENDING_CLIENT_UNLOCK, false)
+                    .remove(KEY_PENDING_UNLOCK_REASON)
+                    .remove(KEY_PENDING_UNLOCK_AT_MS)
+                    .remove(KEY_PENDING_UNLOCK_SIGNATURE);
+        }
 
         // 若家长在网页端将今日总可用量调高至超过当前已用时长（或设为不限时），重置已弹窗阶梯记录
         if (dailyLimit <= 0 || serverTodaySeconds < dailyLimit * 60) {
             editor.putInt(KEY_LAST_POPUP_MILESTONE_MIN, 0);
         }
         editor.apply();
+
+        if (!TextUtils.isEmpty(autoUnlockReason)) {
+            triggerLocalAutoUnlock(autoUnlockReason);
+        }
     }
 
     private static long parseIsoUtcMillis(String iso) {
@@ -501,13 +624,259 @@ public class SessionManager {
     }
 
     public boolean isLocked() {
+        checkAndApplyAutoUnlockIfExpired();
         return prefs.getBoolean(KEY_IS_LOCKED, false);
     }
 
-    public void setLocked(boolean locked) {
-        prefs.edit()
+    public synchronized void setLocked(boolean locked) {
+        SharedPreferences.Editor editor = prefs.edit()
                 .putBoolean(KEY_IS_LOCKED, locked)
-                .putBoolean(KEY_EFFECTIVE_LOCKED, locked)
+                .putBoolean(KEY_EFFECTIVE_LOCKED, locked);
+        if (!locked) {
+            editor.putLong(KEY_LOCK_STARTED_AT_MS, 0L)
+                    .putInt(KEY_LOCK_REMAINING_SECONDS, 0);
+            lockStartedElapsedMs = 0L;
+        } else if (prefs.getLong(KEY_LOCK_STARTED_AT_MS, 0L) <= 0L) {
+            editor.putLong(KEY_LOCK_STARTED_AT_MS, getTrustedNowMillis());
+            lockStartedElapsedMs = SystemClock.elapsedRealtime();
+        }
+        editor.apply();
+    }
+
+    /**
+     * Enforces local fail-safe auto-unlock:
+     * 1) lock_until expired (even while offline)
+     * 2) Hard 24-hour maximum lock cap
+     * 3) Consecutive HTTP 401 circuit breaker
+     */
+    public synchronized boolean checkAndApplyAutoUnlockIfExpired() {
+        if (!prefs.getBoolean(KEY_IS_LOCKED, false)) {
+            return false;
+        }
+        long nowMs = getTrustedNowMillis();
+        long lockUntilMs = prefs.getLong(KEY_LOCK_UNTIL_MS, 0L);
+        if (lockUntilMs <= 0L) {
+            lockUntilMs = parseIsoUtcMillis(prefs.getString(KEY_LOCK_UNTIL, ""));
+        }
+        if (lockUntilMs > 0L && nowMs >= lockUntilMs) {
+            triggerLocalAutoUnlock("lock_until_expired");
+            return true;
+        }
+        long lockStartedAtMs = prefs.getLong(KEY_LOCK_STARTED_AT_MS, 0L);
+        if (lockStartedAtMs > 0L && (nowMs - lockStartedAtMs) >= MAX_LOCK_DURATION_MS) {
+            triggerLocalAutoUnlock("max_24h_exceeded");
+            return true;
+        }
+        if (lockStartedElapsedMs > 0L && (SystemClock.elapsedRealtime() - lockStartedElapsedMs) >= MAX_LOCK_DURATION_MS) {
+            triggerLocalAutoUnlock("max_24h_exceeded");
+            return true;
+        }
+        if (consecutive401Count >= CONSECUTIVE_401_UNLOCK_THRESHOLD) {
+            triggerLocalAutoUnlock("auth_401_circuit_breaker");
+            return true;
+        }
+        return false;
+    }
+
+    public synchronized void triggerLocalAutoUnlock(String reason) {
+        long nowMs = getTrustedNowMillis();
+        String sig = prefs.getString(KEY_LOCK_SIGNATURE, "");
+        lockStartedElapsedMs = 0L;
+        prefs.edit()
+                .putBoolean(KEY_IS_LOCKED, false)
+                .putBoolean(KEY_EFFECTIVE_LOCKED, false)
+                .putInt(KEY_LOCK_REMAINING_SECONDS, 0)
+                .putLong(KEY_LOCK_STARTED_AT_MS, 0L)
+                .putBoolean(KEY_PENDING_CLIENT_UNLOCK, true)
+                .putString(KEY_PENDING_UNLOCK_REASON, reason != null ? reason : "client_auto_unlock")
+                .putLong(KEY_PENDING_UNLOCK_AT_MS, nowMs)
+                .putString(KEY_PENDING_UNLOCK_SIGNATURE, sig)
+                .apply();
+    }
+
+    public boolean hasPendingClientUnlockSync() {
+        return prefs.getBoolean(KEY_PENDING_CLIENT_UNLOCK, false);
+    }
+
+    public String getPendingUnlockReason() {
+        return prefs.getString(KEY_PENDING_UNLOCK_REASON, "");
+    }
+
+    public long getPendingUnlockAtMs() {
+        return prefs.getLong(KEY_PENDING_UNLOCK_AT_MS, 0L);
+    }
+
+    public void clearPendingClientUnlockSync() {
+        prefs.edit()
+                .putBoolean(KEY_PENDING_CLIENT_UNLOCK, false)
+                .remove(KEY_PENDING_UNLOCK_REASON)
+                .remove(KEY_PENDING_UNLOCK_AT_MS)
+                .remove(KEY_PENDING_UNLOCK_SIGNATURE)
+                .apply();
+    }
+
+    // ---- Network & 401 circuit breaker tracking ----
+
+    public void recordSyncSuccess() {
+        offlineOrSyncFailSinceElapsedMs = 0L;
+        consecutive401Count = 0;
+    }
+
+    public void recordSyncFailure(boolean unauthorized) {
+        if (offlineOrSyncFailSinceElapsedMs == 0L) {
+            offlineOrSyncFailSinceElapsedMs = SystemClock.elapsedRealtime();
+        }
+        if (unauthorized) {
+            consecutive401Count++;
+            checkAndApplyAutoUnlockIfExpired();
+        }
+    }
+
+    public void noteNetworkConnectivity(boolean connected) {
+        if (!connected && offlineOrSyncFailSinceElapsedMs == 0L) {
+            offlineOrSyncFailSinceElapsedMs = SystemClock.elapsedRealtime();
+        }
+    }
+
+    public boolean isNetworkAvailable() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) {
+                    return false;
+                }
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                NetworkInfo info = cm.getActiveNetworkInfo();
+                return info != null && info.isConnected();
+            }
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Relaxes notification shade dismissal after 5+ minutes offline or failing to reach server,
+     * allowing parents/users to pull down quick settings and reconnect Wi-Fi/cellular.
+     */
+    public boolean shouldRelaxNotificationShadeForNetwork() {
+        noteNetworkConnectivity(isNetworkAvailable());
+        long since = offlineOrSyncFailSinceElapsedMs;
+        return since > 0L && (SystemClock.elapsedRealtime() - since) >= OFFLINE_SHADE_RELAX_MS;
+    }
+
+    // ---- One-time Offline Recovery Codes (generated on install, invalidated on use) ----
+
+    private synchronized void ensureOfflineRecoveryCodesInitialized() {
+        String existing = prefs.getString(KEY_RECOVERY_CODES_JSON, "");
+        if (!TextUtils.isEmpty(existing)) {
+            try {
+                JSONArray arr = new JSONArray(existing);
+                if (arr.length() > 0) {
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        SecureRandom rng = new SecureRandom();
+        Set<String> generated = new HashSet<>();
+        JSONArray arr = new JSONArray();
+        while (generated.size() < RECOVERY_CODE_COUNT) {
+            int val = 10000000 + rng.nextInt(90000000);
+            String code = String.valueOf(val);
+            if (generated.add(code)) {
+                JSONObject item = new JSONObject();
+                try {
+                    item.put("code", code);
+                    item.put("used", false);
+                    item.put("used_at", "");
+                    arr.put(item);
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+        prefs.edit()
+                .putString(KEY_RECOVERY_CODES_JSON, arr.toString())
+                .putBoolean(KEY_RECOVERY_CODES_PUSHED, false)
+                .remove(KEY_RECOVERY_CODES_PUSHED_OPENID)
+                .apply();
+    }
+
+    public synchronized JSONArray getUnusedRecoveryCodesArray() {
+        ensureOfflineRecoveryCodesInitialized();
+        JSONArray result = new JSONArray();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(KEY_RECOVERY_CODES_JSON, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item != null && !item.optBoolean("used", false)) {
+                    String c = item.optString("code", "");
+                    if (!TextUtils.isEmpty(c)) {
+                        result.put(c);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return result;
+    }
+
+    public synchronized int getRemainingRecoveryCodeCount() {
+        return getUnusedRecoveryCodesArray().length();
+    }
+
+    /**
+     * Validates and consumes a one-time 8-digit offline recovery code.
+     * Upon match, immediately invalidates the code, unlocks the device, grants a 3-minute settings pass,
+     * and queues a sync notification back to the server.
+     */
+    public synchronized boolean consumeOfflineRecoveryCode(String rawInput) {
+        if (TextUtils.isEmpty(rawInput)) {
+            return false;
+        }
+        String candidate = rawInput.trim();
+        if (candidate.length() != 8) {
+            return false;
+        }
+        ensureOfflineRecoveryCodesInitialized();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(KEY_RECOVERY_CODES_JSON, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item != null && !item.optBoolean("used", false)
+                        && candidate.equals(item.optString("code", ""))) {
+                    item.put("used", true);
+                    item.put("used_at", formatIsoUtcMillis(getTrustedNowMillis()));
+                    prefs.edit().putString(KEY_RECOVERY_CODES_JSON, arr.toString()).apply();
+                    triggerLocalAutoUnlock("offline_recovery_code");
+                    grantParentSettingsPass(180_000L);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public boolean needsRecoveryCodesWechatPush() {
+        if (!isWxMpBound() || getRemainingRecoveryCodeCount() <= 0) {
+            return false;
+        }
+        boolean pushed = prefs.getBoolean(KEY_RECOVERY_CODES_PUSHED, false);
+        String pushedOpenId = prefs.getString(KEY_RECOVERY_CODES_PUSHED_OPENID, "");
+        String currentOpenId = getWxMpOpenId();
+        return !pushed || (!TextUtils.isEmpty(currentOpenId) && !TextUtils.equals(pushedOpenId, currentOpenId));
+    }
+
+    public void markRecoveryCodesPushedToWechat() {
+        prefs.edit()
+                .putBoolean(KEY_RECOVERY_CODES_PUSHED, true)
+                .putString(KEY_RECOVERY_CODES_PUSHED_OPENID, getWxMpOpenId())
                 .apply();
     }
 
@@ -541,11 +910,12 @@ public class SessionManager {
     }
 
     public boolean isEffectiveLocked() {
+        checkAndApplyAutoUnlockIfExpired();
         return prefs.getBoolean(KEY_EFFECTIVE_LOCKED, false);
     }
 
     public String getLockReason() {
-        return prefs.getString(KEY_LOCK_REASON, "");
+        return sanitizeLockReason(prefs.getString(KEY_LOCK_REASON, ""));
     }
 
     public String getLockUntil() {
@@ -557,6 +927,11 @@ public class SessionManager {
     }
 
     public int getLockRemainingSeconds() {
+        long lockUntilMs = prefs.getLong(KEY_LOCK_UNTIL_MS, 0L);
+        if (lockUntilMs > 0L) {
+            long remMs = lockUntilMs - getTrustedNowMillis();
+            return remMs > 0L ? (int) (remMs / 1000L) : 0;
+        }
         return prefs.getInt(KEY_LOCK_REMAINING_SECONDS, 0);
     }
 

@@ -751,9 +751,37 @@ public class MainActivity extends Activity {
                 .setPositiveButton("保存并同步", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        session.setServerBaseUrl(input.getText().toString());
+                        confirmAndSaveServerUrl(input.getText().toString());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmAndSaveServerUrl(String rawUrl) {
+        final String normalized = SessionManager.normalizeBaseUrl(rawUrl);
+        if (!SessionManager.isCustomServerUrl(normalized)) {
+            session.setServerBaseUrl(normalized);
+            renderDashboard();
+            MonitorForegroundService.requestImmediateSync(MainActivity.this);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("⚠️ 切换自建 / 第三方服务器安全提醒")
+                .setMessage(
+                        "您即将把服务器地址切换为非官方域名：\n"
+                                + normalized + "\n\n"
+                                + "• 该服务器将拥有远程锁定本设备、读取应用使用记录等最高管控权限；\n"
+                                + "• 请仅连接您本人部署且完全信任的自建服务端；\n"
+                                + "• 切勿听信陌生人指示填入未知服务器地址，以防设备被恶意锁定。"
+                )
+                .setPositiveButton("确认这是我的服务器并切换", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        session.setServerBaseUrl(normalized);
                         renderDashboard();
                         MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                        Toast.makeText(MainActivity.this, "已切换至自建服务器并触发同步", Toast.LENGTH_LONG).show();
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -794,7 +822,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(18), dp(8), dp(18), 0);
 
         final TextView tvHint = new TextView(this);
-        tvHint.setText("将调用登登云端短信验证服务向 " + maskedPhone + " 发送验证码。验证成功后可解锁设备并授予 3 分钟系统设置操作权限。");
+        tvHint.setText("将调用登登云端短信验证服务向 " + maskedPhone + " 发送验证码；断网或异常时也可直接输入 8 位离线应急恢复码（每码仅生效一次）。验证成功后可解锁设备并授予 3 分钟系统设置操作权限。");
         tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tvHint.setTextColor(Color.parseColor("#4B5563"));
         box.addView(tvHint);
@@ -808,7 +836,7 @@ public class MainActivity extends Activity {
         box.addView(codeRow, rowLp);
 
         final EditText input = new EditText(this);
-        input.setHint("输入短信验证码");
+        input.setHint("输入短信验证码或8位离线应急码");
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSingleLine(true);
         codeRow.addView(input, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -889,7 +917,27 @@ public class MainActivity extends Activity {
 
     private void verifyParentSmsCode(final String code, final boolean logoutAfter) {
         if (TextUtils.isEmpty(code)) {
-            Toast.makeText(this, "请输入短信验证码", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "请输入短信验证码或8位离线应急码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (code.length() == 8 && session.consumeOfflineRecoveryCode(code)) {
+            int left = session.getRemainingRecoveryCodeCount();
+            if (logoutAfter) {
+                session.clearSession();
+                AppControlAccessibilityService.refreshFromService();
+                stopService(new Intent(MainActivity.this, MonitorForegroundService.class));
+                Toast.makeText(MainActivity.this,
+                        "✅ 离线应急恢复码验证成功（已作废，剩余 " + left + " 个），已退出登录",
+                        Toast.LENGTH_LONG).show();
+                goToLogin();
+            } else {
+                AppControlAccessibilityService.refreshFromService();
+                renderDashboard();
+                MonitorForegroundService.requestImmediateSync(MainActivity.this);
+                Toast.makeText(MainActivity.this,
+                        "✅ 离线应急恢复码验证成功（已作废，剩余 " + left + " 个），已解锁并授权设置 3 分钟",
+                        Toast.LENGTH_LONG).show();
+            }
             return;
         }
         executor.execute(new Runnable() {
@@ -933,6 +981,9 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 apiClient.getWechatMpInfo();
+                if (session.needsRecoveryCodesWechatPush()) {
+                    apiClient.pushRecoveryCodesToWechat();
+                }
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1071,12 +1122,35 @@ public class MainActivity extends Activity {
                                             if (bound) {
                                                 stopWechatBindPolling();
                                                 updateBoundHeader.run();
-                                                tvStatus.setText("🎉 服务号绑定成功！在公众号发「手机管控」可随时查看与控制");
+                                                tvStatus.setText("🎉 服务号绑定成功！正在向家长微信推送离线应急恢复码...");
                                                 tvStatus.setTextColor(Color.parseColor("#16A34A"));
                                                 btnLoadQr.setText("重新扫码换绑");
                                                 renderWechatMpButton();
                                                 MonitorForegroundService.requestImmediateSync(MainActivity.this);
-                                                Toast.makeText(MainActivity.this, "✅ 微信服务号绑定成功！", Toast.LENGTH_LONG).show();
+                                                executor.execute(new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        final ApiClient.ApiResult pushRes = apiClient.pushRecoveryCodesToWechat();
+                                                        runOnUiThread(new Runnable() {
+                                                            @Override
+                                                            public void run() {
+                                                                if (!isFinishing() && !isDestroyed()) {
+                                                                    if (pushRes.success) {
+                                                                        tvStatus.setText("🎉 服务号绑定成功！已通过模板消息向家长推送离线应急恢复码，请妥善保存");
+                                                                        Toast.makeText(MainActivity.this,
+                                                                                "✅ 服务号绑定成功！离线应急恢复码已推送至家长微信",
+                                                                                Toast.LENGTH_LONG).show();
+                                                                    } else {
+                                                                        tvStatus.setText("🎉 服务号绑定成功！在公众号发「手机管控」可随时查看与控制");
+                                                                        Toast.makeText(MainActivity.this,
+                                                                                "✅ 微信服务号绑定成功！",
+                                                                                Toast.LENGTH_LONG).show();
+                                                                    }
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                });
                                                 return;
                                             }
                                             if ("expired".equalsIgnoreCase(status)) {
@@ -1161,6 +1235,12 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         final ApiClient.ApiResult infoRes = apiClient.getWechatMpInfo();
+                        boolean pushedNow = false;
+                        if (session.needsRecoveryCodesWechatPush()) {
+                            ApiClient.ApiResult pushRes = apiClient.pushRecoveryCodesToWechat();
+                            pushedNow = pushRes.success;
+                        }
+                        final boolean finalPushed = pushedNow;
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
@@ -1172,7 +1252,11 @@ public class MainActivity extends Activity {
                                 renderWechatMpButton();
                                 if (session.isWxMpBound()) {
                                     stopWechatBindPolling();
-                                    Toast.makeText(MainActivity.this, "✅ 已确认绑定服务号", Toast.LENGTH_SHORT).show();
+                                    Toast.makeText(MainActivity.this,
+                                            finalPushed
+                                                    ? "✅ 已确认绑定服务号，离线应急恢复码已推送至家长微信"
+                                                    : "✅ 已确认绑定服务号",
+                                            Toast.LENGTH_LONG).show();
                                 } else if (!infoRes.success) {
                                     Toast.makeText(MainActivity.this, "⚠️ " + infoRes.message, Toast.LENGTH_SHORT).show();
                                 }

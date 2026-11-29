@@ -186,9 +186,36 @@ public class LoginActivity extends Activity {
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        session.setServerBaseUrl(input.getText().toString());
+                        confirmAndSaveServerUrl(input.getText().toString());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmAndSaveServerUrl(String rawUrl) {
+        final String normalized = SessionManager.normalizeBaseUrl(rawUrl);
+        if (!SessionManager.isCustomServerUrl(normalized)) {
+            session.setServerBaseUrl(normalized);
+            refreshMeta();
+            Toast.makeText(LoginActivity.this, "已更新服务器: " + session.getServerBaseUrl(), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("⚠️ 切换自建 / 第三方服务器安全提醒")
+                .setMessage(
+                        "您即将把服务器地址切换为非官方域名：\n"
+                                + normalized + "\n\n"
+                                + "• 该服务器将拥有远程锁定本设备、读取应用使用记录等最高管控权限；\n"
+                                + "• 请仅连接您本人部署且完全信任的自建服务端；\n"
+                                + "• 切勿听信陌生人指示填入未知服务器地址，以防设备被恶意锁定。"
+                )
+                .setPositiveButton("确认这是我的服务器并切换", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        session.setServerBaseUrl(normalized);
                         refreshMeta();
-                        Toast.makeText(LoginActivity.this, "已更新服务器: " + session.getServerBaseUrl(), Toast.LENGTH_SHORT).show();
+                        Toast.makeText(LoginActivity.this, "已切换至自建服务器: " + session.getServerBaseUrl(), Toast.LENGTH_LONG).show();
                     }
                 })
                 .setNegativeButton("取消", null)
