@@ -23,6 +23,11 @@ import java.nio.charset.StandardCharsets;
 public class ApiClient {
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 12000;
+    private static final int PROBE_TIMEOUT_MS = 3500;
+    private static final String[] PUBLIC_CONNECTIVITY_PROBES = new String[]{
+            "https://connect.rom.miui.com/generate_204",
+            "https://www.baidu.com/"
+    };
 
     private final SessionManager session;
 
@@ -105,6 +110,7 @@ public class ApiClient {
             session.updatePolicyFromServer(res.data);
         } else {
             session.recordSyncFailure(res.unauthorized);
+            evaluateAppNetworkBlockAfterFailure(res);
         }
         return res;
     }
@@ -116,8 +122,55 @@ public class ApiClient {
             session.updatePolicyFromServer(res.data);
         } else {
             session.recordSyncFailure(res.unauthorized);
+            evaluateAppNetworkBlockAfterFailure(res);
         }
         return res;
+    }
+
+    private void evaluateAppNetworkBlockAfterFailure(ApiResult res) {
+        if (res == null) {
+            return;
+        }
+        if (res.httpCode > 0) {
+            session.recordAppNetworkBlockProbeResult(false, true, res.httpCode);
+            return;
+        }
+        boolean sysValidated = session.isSystemNetworkValidated();
+        if (!sysValidated) {
+            session.recordAppNetworkBlockProbeResult(false, false, 0);
+            return;
+        }
+        boolean publicOk = probePublicConnectivity();
+        session.recordAppNetworkBlockProbeResult(true, publicOk, 0);
+    }
+
+    /**
+     * Probes lightweight public HTTPS endpoints to verify whether THIS app has general internet access.
+     * If system ConnectivityManager reports VALIDATED internet yet both our server and all public probes fail
+     * at socket/DNS level, the OS firewall / OEM network control has explicitly blocked this app.
+     */
+    public boolean probePublicConnectivity() {
+        for (String endpoint : PUBLIC_CONNECTIVITY_PROBES) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(PROBE_TIMEOUT_MS);
+                conn.setReadTimeout(PROBE_TIMEOUT_MS);
+                int code = conn.getResponseCode();
+                if (code >= 100 && code < 600) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return false;
     }
 
     public ApiResult reportClientAutoUnlock(String reason, long unlockedAtMs) {

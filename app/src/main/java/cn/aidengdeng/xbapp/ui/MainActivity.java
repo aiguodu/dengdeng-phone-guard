@@ -477,9 +477,14 @@ public class MainActivity extends Activity {
         tvSyncStatus.setText(syncText);
 
         int todaySeconds = Math.max(usageTracker.getTodayTotalSeconds(), session.getServerTodayTotalSeconds());
+        int screenOnSeconds = Math.max(
+                Math.max(usageTracker.getTodayScreenOnSeconds(), session.getServerTodayScreenOnSeconds()),
+                todaySeconds
+        );
         int rawLimitMinutes = session.getDailyLimitMinutes();
         int limitMinutes = rawLimitMinutes > 0 ? rawLimitMinutes : 120;
         boolean locked = session.isLocked();
+        boolean netBlocked = session.isAppNetworkBlockedGuardActive();
         boolean exceeded = limitMinutes > 0 && todaySeconds >= limitMinutes * 60;
 
         if (locked) {
@@ -498,6 +503,13 @@ public class MainActivity extends Activity {
             tvLockReason.setText("锁定原因：" + reason);
             tvLockReason.setTextColor(Color.parseColor("#DC2626"));
             tvLockReason.setVisibility(View.VISIBLE);
+        } else if (netBlocked) {
+            tvLockPill.setText("📡 联网异常保护");
+            tvLockPill.setBackgroundResource(R.drawable.bg_pill_red);
+            tvLockPill.setTextColor(Color.parseColor("#DC2626"));
+            tvLockReason.setText("检测到手机已联网但守护端被禁用网络，恢复本应用联网权限后将自动解除保护");
+            tvLockReason.setTextColor(Color.parseColor("#DC2626"));
+            tvLockReason.setVisibility(View.VISIBLE);
         } else if (exceeded) {
             tvLockPill.setText("⏰ 已达设定量·提醒中");
             tvLockPill.setBackgroundResource(R.drawable.bg_pill_red);
@@ -513,10 +525,12 @@ public class MainActivity extends Activity {
         }
 
         String usedFormatted = formatDuration(todaySeconds);
+        String screenFormatted = formatDuration(screenOnSeconds);
         String limitText = limitMinutes > 0
                 ? (limitMinutes % 60 == 0 ? ((limitMinutes / 60) + " 小时") : (limitMinutes + " 分钟"))
                 : "不限时";
-        tvUsageSummary.setText("今日已用：" + usedFormatted + "  /  今日可用量：" + limitText);
+        tvUsageSummary.setText("今日APP已用：" + usedFormatted + " / " + limitText
+                + "\n☀️ 今日亮屏总时长：" + screenFormatted);
         if (limitMinutes > 0) {
             int pct = Math.min(100, Math.round((todaySeconds * 100f) / (limitMinutes * 60f)));
             progressDailyUsage.setProgress(pct);

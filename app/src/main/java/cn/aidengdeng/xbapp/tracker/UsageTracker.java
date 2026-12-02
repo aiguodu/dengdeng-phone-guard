@@ -1,5 +1,6 @@
 package cn.aidengdeng.xbapp.tracker;
 
+import android.app.KeyguardManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
@@ -46,6 +47,7 @@ import cn.aidengdeng.xbapp.helper.HyperOsAdaptationHelper;
 public class UsageTracker {
     private static final String PREF_NAME = "xbapp_usage_store";
     private static final String KEY_PREFIX_DATE = "usage_";
+    private static final String KEY_PREFIX_SCREEN_ON = "screen_on_";
     private static final String KEY_RESET_BASELINE_DATE = "reset_baseline_date";
     private static final String KEY_RESET_BASELINE_MS = "reset_baseline_ms";
     private static final TimeZone BEIJING_TZ = TimeZone.getTimeZone("Asia/Shanghai");
@@ -68,11 +70,16 @@ public class UsageTracker {
 
     private String currentDateStr;
     private JSONObject dayUsageMap = new JSONObject();
+    private int dayScreenOnSeconds = 0;
 
     private String activePackage = "";
     private String activeAppName = "";
     private long activeStartElapsedMs = 0L;
     private long activeRemainderMs = 0L;
+
+    private boolean screenUnlockedActive = false;
+    private long screenOnStartElapsedMs = 0L;
+    private long screenOnRemainderMs = 0L;
 
     public static class AppUsageItem {
         public String packageName;
@@ -299,9 +306,13 @@ public class UsageTracker {
             saveDayLocked(currentDateStr);
             currentDateStr = today;
             dayUsageMap = new JSONObject();
+            dayScreenOnSeconds = 0;
             loadDayLocked(today);
-            activeStartElapsedMs = SystemClock.elapsedRealtime();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            activeStartElapsedMs = !TextUtils.isEmpty(activePackage) ? nowElapsed : 0L;
             activeRemainderMs = 0L;
+            screenOnStartElapsedMs = screenUnlockedActive ? nowElapsed : 0L;
+            screenOnRemainderMs = 0L;
         }
     }
 
@@ -312,10 +323,14 @@ public class UsageTracker {
         } catch (JSONException e) {
             dayUsageMap = new JSONObject();
         }
+        dayScreenOnSeconds = Math.max(0, prefs.getInt(KEY_PREFIX_SCREEN_ON + dateStr, 0));
     }
 
     private void saveDayLocked(String dateStr) {
-        prefs.edit().putString(KEY_PREFIX_DATE + dateStr, dayUsageMap.toString()).apply();
+        prefs.edit()
+                .putString(KEY_PREFIX_DATE + dateStr, dayUsageMap.toString())
+                .putInt(KEY_PREFIX_SCREEN_ON + dateStr, Math.max(0, dayScreenOnSeconds))
+                .apply();
     }
 
     public String resolveAppName(String pkg) {
@@ -379,12 +394,55 @@ public class UsageTracker {
         }
     }
 
+    public void onScreenInteractiveStateChanged(boolean unlockedInteractive) {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        synchronized (lock) {
+            ensureDateRolloverLocked();
+            flushScreenOnElapsedLocked(nowElapsed);
+            if (unlockedInteractive) {
+                if (!screenUnlockedActive) {
+                    screenUnlockedActive = true;
+                    screenOnStartElapsedMs = nowElapsed;
+                    screenOnRemainderMs = 0L;
+                }
+            } else {
+                screenUnlockedActive = false;
+                screenOnStartElapsedMs = 0L;
+                screenOnRemainderMs = 0L;
+            }
+            saveDayLocked(currentDateStr);
+        }
+    }
+
     public void flushActiveElapsed() {
         long nowElapsed = SystemClock.elapsedRealtime();
         synchronized (lock) {
             ensureDateRolloverLocked();
             flushActiveElapsedLocked(nowElapsed);
+            flushScreenOnElapsedLocked(nowElapsed);
             saveDayLocked(currentDateStr);
+        }
+    }
+
+    private void flushScreenOnElapsedLocked(long nowElapsed) {
+        if (!screenUnlockedActive || screenOnStartElapsedMs <= 0L) {
+            return;
+        }
+        long deltaMs = (nowElapsed - screenOnStartElapsedMs) + screenOnRemainderMs;
+        if (deltaMs < 0L) {
+            deltaMs = 0L;
+        }
+        // Guard against unexpected suspend/resume anomalies (> 10m single gap)
+        if (deltaMs > 10L * 60L * 1000L) {
+            screenOnStartElapsedMs = nowElapsed;
+            screenOnRemainderMs = 0L;
+            return;
+        }
+        int deltaSec = (int) (deltaMs / 1000L);
+        screenOnRemainderMs = deltaMs % 1000L;
+        screenOnStartElapsedMs = nowElapsed;
+        if (deltaSec > 0) {
+            dayScreenOnSeconds += deltaSec;
         }
     }
 
@@ -442,9 +500,15 @@ public class UsageTracker {
         synchronized (lock) {
             ensureDateRolloverLocked();
             dayUsageMap = new JSONObject();
+            dayScreenOnSeconds = 0;
             activeRemainderMs = 0L;
+            screenOnRemainderMs = 0L;
+            long nowElapsed = SystemClock.elapsedRealtime();
             if (!TextUtils.isEmpty(activePackage)) {
-                activeStartElapsedMs = SystemClock.elapsedRealtime();
+                activeStartElapsedMs = nowElapsed;
+            }
+            if (screenUnlockedActive) {
+                screenOnStartElapsedMs = nowElapsed;
             }
             long nowMs = getTrustedNowMs();
             long srvResetMs = sm.getServerUsageResetAtMs();
@@ -518,6 +582,10 @@ public class UsageTracker {
         Map<String, Long> totalMsByPkg = new HashMap<>();
         Map<String, Long> lastUsedByPkg = new HashMap<>();
 
+        long screenOpenSinceMs = 0L;
+        long sysScreenOnMs = 0L;
+        boolean keyguardShown = false;
+
         UsageEvents.Event ev = new UsageEvents.Event();
         while (events.hasNextEvent()) {
             events.getNextEvent(ev);
@@ -528,8 +596,32 @@ public class UsageTracker {
             int et = ev.getEventType();
             String pkg = ev.getPackageName();
 
-            // Screen off or keyguard shown -> close all open foreground intervals
+            if (et == UsageEvents.Event.SCREEN_INTERACTIVE) {
+                if (!keyguardShown && screenOpenSinceMs == 0L) {
+                    screenOpenSinceMs = ts;
+                }
+                continue;
+            }
+            if (et == UsageEvents.Event.KEYGUARD_HIDDEN) {
+                keyguardShown = false;
+                if (screenOpenSinceMs == 0L) {
+                    screenOpenSinceMs = ts;
+                }
+                continue;
+            }
+
+            // Screen off or keyguard shown -> close all open foreground & screen-on intervals
             if (et == UsageEvents.Event.SCREEN_NON_INTERACTIVE || et == UsageEvents.Event.KEYGUARD_SHOWN) {
+                if (et == UsageEvents.Event.KEYGUARD_SHOWN) {
+                    keyguardShown = true;
+                }
+                if (screenOpenSinceMs > 0L) {
+                    long sDelta = ts - screenOpenSinceMs;
+                    if (sDelta > 0L) {
+                        sysScreenOnMs += sDelta;
+                    }
+                    screenOpenSinceMs = 0L;
+                }
                 for (Map.Entry<String, Long> entry : activeStartByPkg.entrySet()) {
                     long delta = ts - entry.getValue();
                     if (delta > 0L) {
@@ -547,6 +639,9 @@ public class UsageTracker {
             }
 
             if (et == UsageEvents.Event.ACTIVITY_RESUMED) {
+                if (!keyguardShown && screenOpenSinceMs == 0L) {
+                    screenOpenSinceMs = ts;
+                }
                 // Close any other package still marked foreground so intervals never double-count
                 Iterator<Map.Entry<String, Long>> it = activeStartByPkg.entrySet().iterator();
                 while (it.hasNext()) {
@@ -578,10 +673,18 @@ public class UsageTracker {
             }
         }
 
-        // If screen is currently on, credit the currently active foreground app up to nowMs
+        // If screen is currently on & unlocked, credit the currently active foreground app and screen-on interval up to nowMs
         PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+        KeyguardManager km = (KeyguardManager) appContext.getSystemService(Context.KEYGUARD_SERVICE);
         boolean interactive = pm == null || pm.isInteractive();
-        if (interactive) {
+        boolean keyguardLocked = km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
+        if (interactive && !keyguardLocked) {
+            if (screenOpenSinceMs > 0L) {
+                long sDelta = nowMs - screenOpenSinceMs;
+                if (sDelta > 0L) {
+                    sysScreenOnMs += sDelta;
+                }
+            }
             for (Map.Entry<String, Long> entry : activeStartByPkg.entrySet()) {
                 long delta = nowMs - entry.getValue();
                 if (delta > 0L) {
@@ -593,6 +696,7 @@ public class UsageTracker {
         }
 
         int maxWindowSec = (int) Math.max(0L, (nowMs - effectiveStartMs) / 1000L);
+        int sysScreenOnSec = (int) Math.min(maxWindowSec, sysScreenOnMs / 1000L);
         synchronized (lock) {
             ensureDateRolloverLocked();
             for (Map.Entry<String, Long> entry : totalMsByPkg.entrySet()) {
@@ -621,6 +725,9 @@ public class UsageTracker {
                     } catch (JSONException ignored) {
                     }
                 }
+            }
+            if (sysScreenOnSec > dayScreenOnSeconds) {
+                dayScreenOnSeconds = sysScreenOnSec;
             }
             saveDayLocked(currentDateStr);
         }
@@ -698,6 +805,25 @@ public class UsageTracker {
                 }
             }
             return total;
+        }
+    }
+
+    /**
+     * Returns today's total screen-on (unlocked & interactive) duration in seconds,
+     * floored by app foreground total seconds so screen-on is never less than counted app usage.
+     */
+    public int getTodayScreenOnSeconds() {
+        synchronized (lock) {
+            ensureDateRolloverLocked();
+            int total = Math.max(0, dayScreenOnSeconds);
+            if (screenUnlockedActive && screenOnStartElapsedMs > 0L) {
+                long extraMs = (SystemClock.elapsedRealtime() - screenOnStartElapsedMs) + screenOnRemainderMs;
+                if (extraMs > 0L && extraMs <= 10L * 60L * 1000L) {
+                    total += (int) (extraMs / 1000L);
+                }
+            }
+            int appTotal = getTodayTotalSeconds();
+            return Math.max(total, appTotal);
         }
     }
 

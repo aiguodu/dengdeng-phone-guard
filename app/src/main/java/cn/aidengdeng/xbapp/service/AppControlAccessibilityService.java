@@ -74,6 +74,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
     private enum OverlayMode {
         NONE,
         GLOBAL_LOCK,
+        NETWORK_BLOCK_GUARD,
         TAMPER_GUARD,
         SINGLE_APP_BLOCK,
         USAGE_REMINDER_POPUP
@@ -124,21 +125,27 @@ public class AppControlAccessibilityService extends AccessibilityService {
 
     private static final Set<String> GUARDED_SETTINGS_PACKAGES = new HashSet<>(Arrays.asList(
             "com.android.settings",
+            "com.android.vpndialogs",
             "com.miui.securitycenter",
             "com.miui.securityadd",
             "com.miui.guardprovider",
+            "com.miui.networkassistant",
             "com.miui.packageinstaller",
             "com.miui.global.packageinstaller",
             "com.huawei.systemmanager",
+            "com.huawei.netassistant",
             "com.hihonor.systemmanager",
             "com.coloros.safecenter",
+            "com.coloros.netassistant",
             "com.oplus.safecenter",
+            "com.oplus.netassistant",
             "com.oplus.battery",
             "com.oplus.appdetail",
             "com.coloros.oppoguardelf",
             "com.iqoo.secure",
             "com.vivo.permissionmanager",
             "com.vivo.abe",
+            "com.vivo.networkstate",
             "com.samsung.android.lool",
             "com.samsung.android.sm_cn",
             "com.samsung.android.packageinstaller",
@@ -152,12 +159,17 @@ public class AppControlAccessibilityService extends AccessibilityService {
 
     private static final Set<String> OEM_SECURITY_OPTIMIZER_PACKAGES = new HashSet<>(Arrays.asList(
             "com.miui.securitycenter",
+            "com.miui.networkassistant",
             "com.huawei.systemmanager",
+            "com.huawei.netassistant",
             "com.hihonor.systemmanager",
             "com.coloros.safecenter",
+            "com.coloros.netassistant",
             "com.oplus.safecenter",
+            "com.oplus.netassistant",
             "com.oplus.battery",
             "com.iqoo.secure",
+            "com.vivo.networkstate",
             "com.samsung.android.lool",
             "com.samsung.android.sm_cn"
     ));
@@ -275,14 +287,22 @@ public class AppControlAccessibilityService extends AccessibilityService {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (usageTracker != null) {
+                    usageTracker.onScreenInteractiveStateChanged(false);
                     usageTracker.onForegroundAppChanged("com.android.systemui");
                 }
                 removeOverlay();
             } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
-                if (isSystemKeyguardLocked()) {
+                boolean locked = isSystemKeyguardLocked();
+                if (usageTracker != null) {
+                    usageTracker.onScreenInteractiveStateChanged(!locked);
+                }
+                if (locked) {
                     removeOverlay();
                 }
             } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                if (usageTracker != null) {
+                    usageTracker.onScreenInteractiveStateChanged(true);
+                }
                 // Fingerprint / PIN unlock completed -> immediately evaluate policy
                 if (session != null && session.isLoggedIn()) {
                     evaluatePolicy(currentForegroundPkg, false);
@@ -347,11 +367,15 @@ public class AppControlAccessibilityService extends AccessibilityService {
                             kickKeyguardBypassApp(bypassPkg);
                         }
                     }
-                    if (usageTracker != null && !"com.android.systemui".equals(currentForegroundPkg)) {
-                        currentForegroundPkg = "com.android.systemui";
-                        usageTracker.onForegroundAppChanged("com.android.systemui");
+                    if (usageTracker != null) {
+                        usageTracker.onScreenInteractiveStateChanged(false);
+                        if (!"com.android.systemui".equals(currentForegroundPkg)) {
+                            currentForegroundPkg = "com.android.systemui";
+                            usageTracker.onForegroundAppChanged("com.android.systemui");
+                        }
                     }
                 } else if (usageTracker != null) {
+                    usageTracker.onScreenInteractiveStateChanged(true);
                     usageTracker.flushActiveElapsed();
                     if (session != null && session.isLoggedIn()) {
                         evaluatePolicy(currentForegroundPkg, false);
@@ -860,6 +884,25 @@ public class AppControlAccessibilityService extends AccessibilityService {
             removeOverlay();
         }
 
+        // 1.5) Anti-Network-Block Guard: triggered ONLY when system ConnectivityManager confirms VALIDATED internet
+        //      yet this app fails both our server and public HTTPS probes repeatedly (single-app firewall block).
+        if (session.isAppNetworkBlockedGuardActive() && !session.hasActiveParentSettingsPass()) {
+            String title = "📡 检测到守护联网权限被关闭";
+            String reason = "当前手机网络正常，但「登登自律管控」连续无法联网同步。\n"
+                    + "请恢复本应用的 WLAN / 移动数据 / 后台联网权限后点击「🔄 刷新解封状态」（恢复联网将自动解锁）；\n"
+                    + "也可由家长输入 8 位离线应急码临时放行 3 分钟恢复联网权限。";
+            if (!TextUtils.isEmpty(pkg) && !isLauncherPackage(pkg) && !getPackageName().equals(pkg)) {
+                recordBlockedSafely(pkg);
+                sendHomeDebounced();
+            }
+            showOrUpdateOverlay(OverlayMode.NETWORK_BLOCK_GUARD, title, reason, todaySeconds, dailyLimitMin, "");
+            return;
+        }
+
+        if (isOverlayShowing && currentOverlayMode == OverlayMode.NETWORK_BLOCK_GUARD) {
+            removeOverlay();
+        }
+
         // 2) Anti-tamper detection ONLY on real window events (never on 1s tickRunnable) and not when overlay is already shown
         if (fromWindowEvent && !isOverlayShowing && !getPackageName().equals(pkg) && checkTamperingAndBlock(pkg)) {
             return;
@@ -1094,6 +1137,21 @@ public class AppControlAccessibilityService extends AccessibilityService {
                     && (evNorm.contains("登登") || evLower.contains("xbapp"))) {
                 return "检测到正在修改「登登自律管控」悬浮窗或后台弹出权限，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
             }
+            boolean isOemSecurityOrNetPkg = OEM_SECURITY_OPTIMIZER_PACKAGES.contains(pkg);
+            if (clsLower.contains("networkassistant") || clsLower.contains("firewall")
+                    || clsLower.contains("netcontrol") || clsLower.contains("appnetwork")
+                    || clsLower.contains("restrictnetwork") || clsLower.contains("networkcontrol")
+                    || (isOemSecurityOrNetPkg && (evNorm.contains("联网控制") || evNorm.contains("应用联网")
+                    || evNorm.contains("后台联网") || evNorm.contains("禁止联网")))) {
+                return "检测到正在进入「应用联网控制 / 防火墙」页，为防止关闭守护端联网权限，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
+            if ("com.android.vpndialogs".equals(pkg)
+                    || clsLower.contains("vpnsettings") || clsLower.contains("vpndialog")
+                    || clsLower.contains("privatedns") || clsLower.contains("privacydns")
+                    || ((evNorm.contains("私人dns") || evNorm.contains("私有dns"))
+                    && (evNorm.contains("主机名") || evNorm.contains("域名") || evNorm.contains("指定")))) {
+                return "检测到正在进入「VPN / 私人 DNS」网络配置页，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
         }
 
         // 2) Launcher desktop uninstall bottom sheet / shortcut menu
@@ -1252,9 +1310,56 @@ public class AppControlAccessibilityService extends AccessibilityService {
             if (isOptimizerOrPowerPage) {
                 return "检测到正在进入「手机管家优化 / 省电 / 超级省电」页，为防止管控后台被清理，请由爸妈通过短信验证码授权通行（放行 3 分钟）🔒";
             }
+            boolean isNetworkControlPage = text.contains("联网控制")
+                    || text.contains("应用联网")
+                    || text.contains("后台联网")
+                    || text.contains("禁止联网")
+                    || text.contains("wlan联网")
+                    || text.contains("数据联网")
+                    || text.contains("网络权限")
+                    || (text.contains("流量排行") && (text.contains("联网") || text.contains("限制") || text.contains("禁止")))
+                    || (text.contains("网络助手") && (text.contains("联网") || text.contains("防火墙") || text.contains("流量")));
+            if (isNetworkControlPage) {
+                return "检测到正在进入「应用联网控制 / 网络助手」页，为防止关闭守护端联网权限，请由爸妈通过短信验证码授权通行（放行 3 分钟）🔒";
+            }
         }
 
-        if ("com.android.settings".equals(pkg) || "com.xiaomi.misettings".equals(pkg)) {
+        if ("com.android.settings".equals(pkg) || "com.xiaomi.misettings".equals(pkg) || "com.android.vpndialogs".equals(pkg)) {
+            // Explicitly exempt normal Wi-Fi / Cellular Data / SIM management pages so users can always
+            // connect to Wi-Fi, switch networks, or toggle mobile data without false triggers.
+            boolean isGeneralWifiOrCellularPage = text.contains("可用网络")
+                    || text.contains("已保存的网络")
+                    || text.contains("添加网络")
+                    || text.contains("双卡与移动网络")
+                    || text.contains("默认上网卡")
+                    || text.contains("默认移动数据")
+                    || text.contains("接入点名称")
+                    || text.contains("sim卡设置")
+                    || text.contains("sim 卡设置")
+                    || (text.contains("移动数据") && (text.contains("sim") || text.contains("5g")
+                    || text.contains("漫游") || text.contains("热点")));
+
+            boolean isPrivateDnsOrVpnOrProxy = ("com.android.vpndialogs".equals(pkg))
+                    || ((text.contains("私人 dns") || text.contains("私人dns")
+                    || text.contains("私有 dns") || text.contains("私有dns"))
+                    && (text.contains("主机名") || text.contains("域名")
+                    || text.contains("指定") || text.contains("请输入") || text.contains("保存")))
+                    || (!isGeneralWifiOrCellularPage && text.contains("vpn")
+                    && (text.contains("添加") || text.contains("始终开启")
+                    || text.contains("配置") || text.contains("新建") || text.contains("断开") || text.contains("连接请求")))
+                    || (text.contains("代理") && (text.contains("代理主机名") || text.contains("代理服务器") || text.contains("自动配置")));
+            if (isPrivateDnsOrVpnOrProxy) {
+                return "检测到正在进入系统「VPN / 私人 DNS / 代理」设置页，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
+            if (!isGeneralWifiOrCellularPage
+                    && (text.contains("联网控制")
+                    || text.contains("应用联网")
+                    || text.contains("后台联网")
+                    || text.contains("限制后台数据")
+                    || text.contains("允许后台使用数据")
+                    || text.contains("不受数据流量限制"))) {
+                return "检测到正在进入系统「联网控制 / 后台数据限制」页，请由爸妈通过短信验证码授权通行（验证后放行 3 分钟）🔒";
+            }
             if (HyperOsAdaptationHelper.isUsageStatsGranted(this)
                     && (text.contains("允许访问使用记录")
                     || text.contains("授予使用情况访问权限")
@@ -1364,22 +1469,30 @@ public class AppControlAccessibilityService extends AccessibilityService {
         }
 
         boolean isReminder = (mode == OverlayMode.USAGE_REMINDER_POPUP);
-        if (isReminder || mode == OverlayMode.TAMPER_GUARD) {
+        if (isReminder || mode == OverlayMode.TAMPER_GUARD || mode == OverlayMode.NETWORK_BLOCK_GUARD) {
             pomodoroTabVisible = false;
         }
         String badgeText = isReminder
                 ? "⏰ 屏幕使用时长温馨提醒 · 未自动锁屏"
-                : "⚡ 屏幕能量休眠中 · 现实世界副本开启";
+                : (mode == OverlayMode.NETWORK_BLOCK_GUARD
+                ? "📡 守护联网异常保护 · 恢复联网即自动解锁"
+                : "⚡ 屏幕能量休眠中 · 现实世界副本开启");
         setTextIfChanged(tvOverlayBadge, badgeText);
         setTextIfChanged(tvOverlayTitle, title);
         setTextIfChanged(tvOverlayReason, reason);
 
         String limitText = dailyLimitMin > 0 ? formatFriendlyDurationMinutes(dailyLimitMin) : "不限时长";
-        String usageText = "⏱️ 今日已用：" + formatMinutes(todaySeconds) + " 分钟 / 今日可用量：" + limitText;
+        int screenOnSec = Math.max(
+                usageTracker != null ? usageTracker.getTodayScreenOnSeconds() : 0,
+                session != null ? session.getServerTodayScreenOnSeconds() : 0
+        );
+        screenOnSec = Math.max(screenOnSec, todaySeconds);
+        String usageText = "⏱️ APP已用：" + formatMinutes(todaySeconds) + " 分钟 / " + limitText
+                + "  ·  ☀️ 亮屏：" + formatMinutes(screenOnSec) + " 分钟";
         setTextIfChanged(tvOverlayUsage, usageText);
 
         // Toggle visibility between reminder popup vs lock/tamper controls
-        int guideVis = (!isReminder && mode != OverlayMode.TAMPER_GUARD && !keypadExpanded)
+        int guideVis = (!isReminder && mode != OverlayMode.TAMPER_GUARD && mode != OverlayMode.NETWORK_BLOCK_GUARD && !keypadExpanded)
                 ? View.VISIBLE : View.GONE;
         if (guideBannerRow != null && guideBannerRow.getVisibility() != guideVis) {
             guideBannerRow.setVisibility(guideVis);
@@ -1395,7 +1508,7 @@ public class AppControlAccessibilityService extends AccessibilityService {
             btnAckReminder.setVisibility(ackVis);
         }
 
-        int homeVis = (!isReminder && mode != OverlayMode.GLOBAL_LOCK) ? View.VISIBLE : View.GONE;
+        int homeVis = (!isReminder && mode != OverlayMode.GLOBAL_LOCK && mode != OverlayMode.NETWORK_BLOCK_GUARD) ? View.VISIBLE : View.GONE;
         if (btnDismissHome.getVisibility() != homeVis) {
             btnDismissHome.setVisibility(homeVis);
         }
@@ -1440,7 +1553,8 @@ public class AppControlAccessibilityService extends AccessibilityService {
         if (guideBannerRow != null) {
             boolean showGuide = !expanded
                     && currentOverlayMode != OverlayMode.USAGE_REMINDER_POPUP
-                    && currentOverlayMode != OverlayMode.TAMPER_GUARD;
+                    && currentOverlayMode != OverlayMode.TAMPER_GUARD
+                    && currentOverlayMode != OverlayMode.NETWORK_BLOCK_GUARD;
             guideBannerRow.setVisibility(showGuide ? View.VISIBLE : View.GONE);
         }
         refreshSmsDisplayBox();

@@ -1,5 +1,6 @@
 package cn.aidengdeng.xbapp.service;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import org.json.JSONObject;
 
@@ -118,12 +120,18 @@ public class MonitorForegroundService extends Service {
                 AppControlAccessibilityService.refreshFromService();
             }
 
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            boolean unlockedInteractive = (pm == null || pm.isInteractive())
+                    && (km == null || (!km.isKeyguardLocked() && !km.isDeviceLocked()));
+            usageTracker.onScreenInteractiveStateChanged(unlockedInteractive);
             usageTracker.calibrateWithUsageStats();
 
             boolean a11y = HyperOsAdaptationHelper.isAccessibilityEnabled(this);
             boolean usageStats = HyperOsAdaptationHelper.isUsageStatsGranted(this);
             boolean overlay = HyperOsAdaptationHelper.isOverlayAndPopupReady(this);
             boolean autostart = HyperOsAdaptationHelper.isAutostartAndBatteryReady(this);
+            int localScreenOnSec = usageTracker.getTodayScreenOnSeconds();
 
             JSONObject payload = new JSONObject();
             payload.put("device_id", session.getDeviceId());
@@ -139,6 +147,7 @@ public class MonitorForegroundService extends Service {
             payload.put("current_foreground_app", usageTracker.getActiveAppName());
             payload.put("usage_date", usageTracker.getTrustedBeijingDateStr());
             payload.put("usage_reset_version", session.getAppliedUsageResetVersion());
+            payload.put("screen_on_seconds", localScreenOnSec);
             payload.put("apps", usageTracker.buildSyncAppsJsonArray());
             payload.put("remaining_recovery_codes", session.getRemainingRecoveryCodeCount());
 
@@ -164,14 +173,18 @@ public class MonitorForegroundService extends Service {
                 AppControlAccessibilityService.refreshFromService();
 
                 int usedMin = Math.max(usageTracker.getTodayTotalSeconds(), session.getServerTodayTotalSeconds()) / 60;
+                int screenMin = Math.max(Math.max(usageTracker.getTodayScreenOnSeconds(), session.getServerTodayScreenOnSeconds()), usedMin * 60) / 60;
                 int limitMin = session.getDailyLimitMinutes();
                 String statusText = session.isEffectiveLocked()
-                        ? "🔒 已锁定 · 今日已用 " + usedMin + " 分钟"
-                        : "🛡️ 守护中 · 今日已用 " + usedMin + (limitMin > 0 ? ("/" + limitMin + " 分钟") : " 分钟");
+                        ? "🔒 已锁定 · APP " + usedMin + "分 / 亮屏 " + screenMin + "分"
+                        : "🛡️ 守护中 · APP " + usedMin + (limitMin > 0 ? ("/" + limitMin + "分") : "分") + " · 亮屏 " + screenMin + "分";
                 updateNotification(statusText);
             } else {
                 session.setLastSyncMessage("同步失败: " + res.message);
-                if (!session.isLocked()) {
+                if (session.isAppNetworkBlockedGuardActive()) {
+                    updateNotification("⚠️ 检测到守护联网权限被限制，请恢复联网权限");
+                    AppControlAccessibilityService.refreshFromService();
+                } else if (!session.isLocked()) {
                     AppControlAccessibilityService.refreshFromService();
                 }
             }

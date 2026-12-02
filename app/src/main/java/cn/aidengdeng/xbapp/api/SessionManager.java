@@ -39,6 +39,8 @@ public class SessionManager {
     public static final long MAX_LOCK_DURATION_MS = 24L * 60L * 60L * 1000L;
     public static final long OFFLINE_SHADE_RELAX_MS = 5L * 60L * 1000L;
     public static final int CONSECUTIVE_401_UNLOCK_THRESHOLD = 3;
+    public static final int APP_NET_BLOCK_STRIKE_THRESHOLD = 3;
+    public static final long APP_NET_BLOCK_MIN_DURATION_MS = 35L * 1000L;
     public static final int MAX_LOCK_REASON_LENGTH = 80;
     public static final int RECOVERY_CODE_COUNT = 6;
 
@@ -64,6 +66,8 @@ public class SessionManager {
     private static final String KEY_LOCK_REMAINING_SECONDS = "lock_remaining_seconds";
     private static final String KEY_DAILY_LIMIT_MINUTES = "daily_limit_minutes";
     private static final String KEY_SERVER_TODAY_SECONDS = "server_today_total_seconds";
+    private static final String KEY_SERVER_TODAY_SCREEN_ON_SECONDS = "server_today_screen_on_seconds";
+    private static final String KEY_APP_NET_BLOCK_GUARD = "app_network_block_guard";
     private static final String KEY_APP_RULES_JSON = "app_rules_json";
     private static final String KEY_CONTROL_URL = "control_url";
     private static final String KEY_LAST_SYNC_AT = "last_sync_at";
@@ -102,6 +106,8 @@ public class SessionManager {
     private volatile long lockStartedElapsedMs = 0L;
     private volatile long offlineOrSyncFailSinceElapsedMs = 0L;
     private volatile int consecutive401Count = 0;
+    private volatile int consecutiveAppNetBlockStrikes = 0;
+    private volatile long firstAppNetBlockStrikeElapsedMs = 0L;
 
     private SessionManager(Context context) {
         this.appContext = context.getApplicationContext();
@@ -453,11 +459,15 @@ public class SessionManager {
                 .putBoolean(KEY_IS_LOCKED, false)
                 .putBoolean(KEY_IS_TIME_LIMIT_EXCEEDED, false)
                 .putBoolean(KEY_EFFECTIVE_LOCKED, false)
+                .putBoolean(KEY_APP_NET_BLOCK_GUARD, false)
+                .putInt(KEY_SERVER_TODAY_SCREEN_ON_SECONDS, 0)
                 .putString(KEY_LOCK_REASON, "")
                 .putString(KEY_APP_RULES_JSON, "{}")
                 .remove(KEY_PARENT_SETTINGS_PASS_UNTIL)
                 .apply();
         passExpireElapsedRealtimeMs = 0L;
+        consecutiveAppNetBlockStrikes = 0;
+        firstAppNetBlockStrikeElapsedMs = 0L;
     }
 
     public synchronized void updatePolicyFromServer(JSONObject data) {
@@ -478,6 +488,7 @@ public class SessionManager {
         int lockRemainingSeconds = data.optInt("lock_remaining_seconds", 0);
         int dailyLimit = data.optInt("daily_limit_minutes", 120);
         int serverTodaySeconds = data.optInt("today_total_seconds", 0);
+        int serverTodayScreenOnSeconds = data.optInt("today_screen_on_seconds", 0);
         int serverResetVersion = data.optInt("usage_reset_version", 0);
         long serverResetAtMs = parseIsoUtcMillis(data.optString("usage_reset_at", ""));
         String controlUrl = data.optString("control_url", "");
@@ -553,6 +564,7 @@ public class SessionManager {
                 .putInt(KEY_LOCK_REMAINING_SECONDS, isLocked ? lockRemainingSeconds : 0)
                 .putInt(KEY_DAILY_LIMIT_MINUTES, dailyLimit)
                 .putInt(KEY_SERVER_TODAY_SECONDS, serverTodaySeconds)
+                .putInt(KEY_SERVER_TODAY_SCREEN_ON_SECONDS, serverTodayScreenOnSeconds)
                 .putInt(KEY_SERVER_USAGE_RESET_VER, serverResetVersion)
                 .putLong(KEY_SERVER_USAGE_RESET_AT_MS, serverResetAtMs)
                 .putString(KEY_APP_RULES_JSON, appRulesJson)
@@ -720,6 +732,7 @@ public class SessionManager {
     public void recordSyncSuccess() {
         offlineOrSyncFailSinceElapsedMs = 0L;
         consecutive401Count = 0;
+        clearAppNetworkBlockGuard();
     }
 
     public void recordSyncFailure(boolean unauthorized) {
@@ -729,6 +742,80 @@ public class SessionManager {
         if (unauthorized) {
             consecutive401Count++;
             checkAndApplyAutoUnlockIfExpired();
+        }
+    }
+
+    public synchronized void clearAppNetworkBlockGuard() {
+        consecutiveAppNetBlockStrikes = 0;
+        firstAppNetBlockStrikeElapsedMs = 0L;
+        if (prefs.getBoolean(KEY_APP_NET_BLOCK_GUARD, false)) {
+            prefs.edit().putBoolean(KEY_APP_NET_BLOCK_GUARD, false).apply();
+        }
+    }
+
+    /**
+     * Evaluates dual-probe result after a failed sync to distinguish genuine per-app firewall blocking
+     * (system reports VALIDATED internet, yet this app cannot reach either our server or public 204 endpoints)
+     * from genuine device-offline states or temporary server outages (zero false locks).
+     */
+    public synchronized boolean recordAppNetworkBlockProbeResult(boolean systemValidated, boolean publicProbeReachable, int httpCode) {
+        // Reached our server at HTTP layer (even 401/5xx) or reached public HTTPS 204 -> app is NOT network-blocked
+        if (httpCode > 0 || publicProbeReachable) {
+            clearAppNetworkBlockGuard();
+            return false;
+        }
+        // Device itself is genuinely offline / captive portal / airplane mode -> do not increment strike count
+        if (!systemValidated) {
+            return isAppNetworkBlockedGuardActive();
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (firstAppNetBlockStrikeElapsedMs == 0L) {
+            firstAppNetBlockStrikeElapsedMs = now;
+        }
+        consecutiveAppNetBlockStrikes++;
+        if (consecutiveAppNetBlockStrikes >= APP_NET_BLOCK_STRIKE_THRESHOLD
+                && (now - firstAppNetBlockStrikeElapsedMs) >= APP_NET_BLOCK_MIN_DURATION_MS) {
+            if (!prefs.getBoolean(KEY_APP_NET_BLOCK_GUARD, false)) {
+                prefs.edit().putBoolean(KEY_APP_NET_BLOCK_GUARD, true).apply();
+            }
+            return true;
+        }
+        return isAppNetworkBlockedGuardActive();
+    }
+
+    public boolean isAppNetworkBlockedGuardActive() {
+        return prefs.getBoolean(KEY_APP_NET_BLOCK_GUARD, false);
+    }
+
+    /**
+     * Returns true ONLY when Android's ConnectivityManager confirms an active real network
+     * (Wi-Fi / Cellular / Ethernet) with both INTERNET and VALIDATED capabilities.
+     */
+    public boolean isSystemNetworkValidated() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) {
+                    return false;
+                }
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps == null) {
+                    return false;
+                }
+                boolean realTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                return realTransport
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -854,6 +941,7 @@ public class SessionManager {
                     item.put("used_at", formatIsoUtcMillis(getTrustedNowMillis()));
                     prefs.edit().putString(KEY_RECOVERY_CODES_JSON, arr.toString()).apply();
                     triggerLocalAutoUnlock("offline_recovery_code");
+                    clearAppNetworkBlockGuard();
                     grantParentSettingsPass(180_000L);
                     return true;
                 }
@@ -943,6 +1031,10 @@ public class SessionManager {
         return prefs.getInt(KEY_SERVER_TODAY_SECONDS, 0);
     }
 
+    public int getServerTodayScreenOnSeconds() {
+        return prefs.getInt(KEY_SERVER_TODAY_SCREEN_ON_SECONDS, 0);
+    }
+
     public int getServerUsageResetVersion() {
         return prefs.getInt(KEY_SERVER_USAGE_RESET_VER, 0);
     }
@@ -959,6 +1051,7 @@ public class SessionManager {
         prefs.edit()
                 .putInt(KEY_APPLIED_USAGE_RESET_VER, Math.max(0, version))
                 .putInt(KEY_SERVER_TODAY_SECONDS, 0)
+                .putInt(KEY_SERVER_TODAY_SCREEN_ON_SECONDS, 0)
                 .apply();
     }
 
