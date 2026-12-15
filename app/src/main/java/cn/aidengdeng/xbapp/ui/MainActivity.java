@@ -33,9 +33,11 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import cn.aidengdeng.xbapp.BuildConfig;
 import cn.aidengdeng.xbapp.R;
@@ -45,6 +47,7 @@ import cn.aidengdeng.xbapp.helper.HyperOsAdaptationHelper;
 import cn.aidengdeng.xbapp.service.AppControlAccessibilityService;
 import cn.aidengdeng.xbapp.service.MonitorForegroundService;
 import cn.aidengdeng.xbapp.tracker.UsageTracker;
+import cn.aidengdeng.xbapp.update.AppUpdateManager;
 
 /**
  * Main child control dashboard tailored for Xiaomi 10 5G (umi) · HyperOS 1.0.
@@ -52,12 +55,29 @@ import cn.aidengdeng.xbapp.tracker.UsageTracker;
 public class MainActivity extends Activity {
     private static final int REQ_POST_NOTIFICATIONS = 101;
     private static final int REQ_DEVICE_ADMIN = 102;
+    private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 30L * 60L * 1000L;
 
     private SessionManager session;
     private ApiClient apiClient;
     private UsageTracker usageTracker;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    private View cardUpdateBanner;
+    private TextView tvUpdateBannerTitle;
+    private TextView tvUpdateBannerSub;
+    private Button btnUpdateNow;
+    private Button btnCheckUpdate;
+    private AppUpdateManager.ReleaseInfo availableRelease;
+    private long lastAutoUpdateCheckElapsedMs = 0L;
+    private boolean updateCheckInFlight = false;
+    private boolean updateDownloadInFlight = false;
+    private String promptedUpdateVersion = "";
+    private File pendingInstallApkFile;
+    private AlertDialog updateAvailableDialog;
+    private AlertDialog downloadProgressDialog;
+    private AtomicBoolean activeDownloadCancelled;
 
     private TextView tvUserTitle;
     private TextView tvHardwareInfo;
@@ -170,6 +190,23 @@ public class MainActivity extends Activity {
         uiHandler.removeCallbacks(liveRefreshRunnable);
         uiHandler.postDelayed(liveRefreshRunnable, 3000L);
 
+        // Resume APK installation automatically right after user grants "Install unknown apps"
+        if (pendingInstallApkFile != null && pendingInstallApkFile.exists()
+                && AppUpdateManager.canInstallPackages(this)) {
+            File toInstall = pendingInstallApkFile;
+            pendingInstallApkFile = null;
+            if (!AppUpdateManager.launchApkInstaller(this, toInstall)) {
+                Toast.makeText(this, "⚠️ 无法唤起系统安装器，请点击「立即更新」重试", Toast.LENGTH_LONG).show();
+            }
+        }
+
+        // Throttled automatic GitHub Release update check (every 30m)
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastAutoUpdateCheckElapsedMs == 0L
+                || (nowElapsed - lastAutoUpdateCheckElapsedMs) >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
+            checkForAppUpdate(false);
+        }
+
         if (deviceAdminLaunchInFlight) {
             deviceAdminLaunchInFlight = false;
             deviceAdminWaitingFocusLoss = false;
@@ -216,8 +253,24 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
+        if (updateAvailableDialog != null && updateAvailableDialog.isShowing()) {
+            try {
+                updateAvailableDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (downloadProgressDialog != null && downloadProgressDialog.isShowing()) {
+            try {
+                downloadProgressDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (activeDownloadCancelled != null) {
+            activeDownloadCancelled.set(true);
+        }
         stopWechatBindPolling();
         executor.shutdownNow();
+        updateExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -339,6 +392,34 @@ public class MainActivity extends Activity {
 
         tvAppListHeader = findViewById(R.id.tvAppListHeader);
         layoutAppList = findViewById(R.id.layoutAppList);
+
+        cardUpdateBanner = findViewById(R.id.cardUpdateBanner);
+        tvUpdateBannerTitle = findViewById(R.id.tvUpdateBannerTitle);
+        tvUpdateBannerSub = findViewById(R.id.tvUpdateBannerSub);
+        btnUpdateNow = findViewById(R.id.btnUpdateNow);
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
+
+        if (btnCheckUpdate != null) {
+            btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    checkForAppUpdate(true);
+                }
+            });
+        }
+
+        if (btnUpdateNow != null) {
+            btnUpdateNow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (availableRelease != null) {
+                        showUpdateAvailableDialog(availableRelease);
+                    } else {
+                        checkForAppUpdate(true);
+                    }
+                }
+            });
+        }
 
         findViewById(R.id.btnSettingsUrl).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1297,6 +1378,263 @@ public class MainActivity extends Activity {
 
         if (!session.isWxMpBound()) {
             fetchAndRenderQr.run();
+        }
+    }
+
+    private void checkForAppUpdate(final boolean manual) {
+        if (updateCheckInFlight) {
+            if (manual) {
+                Toast.makeText(this, "正在检查新版本，请稍候...", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        updateCheckInFlight = true;
+        if (manual) {
+            Toast.makeText(this, "正在检查 GitHub 最新版本...", Toast.LENGTH_SHORT).show();
+            if (btnCheckUpdate != null) {
+                btnCheckUpdate.setEnabled(false);
+                btnCheckUpdate.setText("检查中");
+            }
+        }
+        updateExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final AppUpdateManager.CheckResult result = AppUpdateManager.checkForUpdate(MainActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateCheckInFlight = false;
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (btnCheckUpdate != null) {
+                            btnCheckUpdate.setEnabled(true);
+                            btnCheckUpdate.setText(result.hasUpdate ? "🆕 有新版" : "⬆️ 更新");
+                        }
+                        if (result.success) {
+                            lastAutoUpdateCheckElapsedMs = SystemClock.elapsedRealtime();
+                        }
+                        if (result.hasUpdate && result.release != null) {
+                            availableRelease = result.release;
+                            renderUpdateBanner(result.release);
+                            if (manual || !TextUtils.equals(promptedUpdateVersion, result.release.version)) {
+                                promptedUpdateVersion = result.release.version;
+                                showUpdateAvailableDialog(result.release);
+                            }
+                        } else {
+                            availableRelease = null;
+                            if (cardUpdateBanner != null) {
+                                cardUpdateBanner.setVisibility(View.GONE);
+                            }
+                            if (manual) {
+                                Toast.makeText(MainActivity.this,
+                                        result.success ? ("✅ " + result.message) : ("⚠️ " + result.message),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderUpdateBanner(AppUpdateManager.ReleaseInfo release) {
+        if (cardUpdateBanner == null || release == null) {
+            return;
+        }
+        cardUpdateBanner.setVisibility(View.VISIBLE);
+        if (tvUpdateBannerTitle != null) {
+            tvUpdateBannerTitle.setText("🆕 发现新版本 v" + release.version + "（" + release.editionLabel + "）");
+        }
+        if (tvUpdateBannerSub != null) {
+            String sizeText = AppUpdateManager.formatFileSize(release.fileSizeBytes);
+            String sub = "当前 v" + BuildConfig.VERSION_NAME
+                    + (!TextUtils.isEmpty(sizeText) ? (" · " + sizeText) : "")
+                    + " · 来源：" + release.sourceLabel;
+            tvUpdateBannerSub.setText(sub);
+        }
+        if (btnCheckUpdate != null) {
+            btnCheckUpdate.setText("🆕 有新版");
+        }
+    }
+
+    private void showUpdateAvailableDialog(final AppUpdateManager.ReleaseInfo release) {
+        if (isFinishing() || isDestroyed() || release == null) {
+            return;
+        }
+        if (updateAvailableDialog != null && updateAvailableDialog.isShowing()) {
+            try {
+                updateAvailableDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        String sizeText = AppUpdateManager.formatFileSize(release.fileSizeBytes);
+        StringBuilder msg = new StringBuilder();
+        msg.append("检测到新的已签名发行版本，是否立即拉取并覆盖更新？\n\n");
+        msg.append("• 当前版本：v").append(BuildConfig.VERSION_NAME).append("\n");
+        msg.append("• 最新版本：v").append(release.version).append(" (").append(release.editionLabel).append(")\n");
+        msg.append("• 安装包：").append(release.assetFileName);
+        if (!TextUtils.isEmpty(sizeText)) {
+            msg.append("（").append(sizeText).append("）");
+        }
+        msg.append("\n• 更新源：").append(release.sourceLabel);
+        if (!TextUtils.isEmpty(release.expectedSha256)) {
+            msg.append("\n• 安全校验：SHA-256 自动核验");
+        }
+        if (!TextUtils.isEmpty(release.releaseNotes)) {
+            msg.append("\n\n更新说明：\n").append(release.releaseNotes);
+        }
+
+        updateAvailableDialog = new AlertDialog.Builder(this)
+                .setTitle("🆕 发现新版本 v" + release.version)
+                .setMessage(msg.toString())
+                .setPositiveButton("立即下载更新", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startApkDownloadAndInstall(release);
+                    }
+                })
+                .setNegativeButton("暂不更新", null)
+                .show();
+    }
+
+    private void startApkDownloadAndInstall(final AppUpdateManager.ReleaseInfo release) {
+        if (release == null || updateDownloadInFlight) {
+            return;
+        }
+        updateDownloadInFlight = true;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        activeDownloadCancelled = cancelled;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(8));
+
+        final TextView tvStage = new TextView(this);
+        tvStage.setText("正在拉取 v" + release.version + "（" + release.editionLabel + "）...");
+        tvStage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvStage.setTextColor(Color.parseColor("#111827"));
+        box.addView(tvStage);
+
+        final ProgressBar progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(0);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
+        pbLp.topMargin = dp(12);
+        box.addView(progressBar, pbLp);
+
+        final TextView tvProgressDetail = new TextView(this);
+        tvProgressDetail.setText("准备下载...");
+        tvProgressDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvProgressDetail.setTextColor(Color.parseColor("#6B7280"));
+        LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dtLp.topMargin = dp(6);
+        box.addView(tvProgressDetail, dtLp);
+
+        downloadProgressDialog = new AlertDialog.Builder(this)
+                .setTitle("⬇️ 正在更新至 v" + release.version)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("取消下载", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        cancelled.set(true);
+                    }
+                })
+                .show();
+
+        updateExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final AppUpdateManager.DownloadResult res = AppUpdateManager.downloadApk(
+                        MainActivity.this,
+                        release,
+                        new AppUpdateManager.DownloadProgressListener() {
+                            @Override
+                            public void onProgress(final long downloadedBytes, final long totalBytes,
+                                                   final int percent, final String stageText) {
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (isFinishing() || isDestroyed()) {
+                                            return;
+                                        }
+                                        if (!TextUtils.isEmpty(stageText)) {
+                                            tvStage.setText(stageText);
+                                        }
+                                        progressBar.setProgress(Math.max(0, Math.min(100, percent)));
+                                        String dlStr = AppUpdateManager.formatFileSize(downloadedBytes);
+                                        String totStr = AppUpdateManager.formatFileSize(totalBytes);
+                                        if (!TextUtils.isEmpty(totStr)) {
+                                            tvProgressDetail.setText(percent + "%  (" + dlStr + " / " + totStr + ")");
+                                        } else if (!TextUtils.isEmpty(dlStr)) {
+                                            tvProgressDetail.setText("已下载 " + dlStr);
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                        cancelled
+                );
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateDownloadInFlight = false;
+                        if (downloadProgressDialog != null && downloadProgressDialog.isShowing()) {
+                            try {
+                                downloadProgressDialog.dismiss();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (res.cancelled) {
+                            Toast.makeText(MainActivity.this, "已取消下载更新", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (!res.success || res.apkFile == null) {
+                            Toast.makeText(MainActivity.this, "⚠️ " + res.message, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        proceedToInstallApk(res.apkFile, release.version);
+                    }
+                });
+            }
+        });
+    }
+
+    private void proceedToInstallApk(final File apkFile, String version) {
+        if (!AppUpdateManager.canInstallPackages(this)) {
+            pendingInstallApkFile = apkFile;
+            new AlertDialog.Builder(this)
+                    .setTitle("📦 需要授予「安装未知应用」权限")
+                    .setMessage("新版本 v" + version + " 安装包已下载并校验完成。\n\n"
+                            + "请在下一步系统设置中打开「允许来自此来源的应用」开关，返回本界面后将自动唤起系统更新安装。")
+                    .setPositiveButton("去授权并继续安装", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (!AppUpdateManager.openUnknownSourcesSettings(MainActivity.this)) {
+                                Toast.makeText(MainActivity.this,
+                                        "无法直接打开授权页，请在系统设置中允许本应用安装未知应用后重试",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            pendingInstallApkFile = null;
+                        }
+                    })
+                    .show();
+            return;
+        }
+        if (!AppUpdateManager.launchApkInstaller(this, apkFile)) {
+            Toast.makeText(this, "⚠️ 唤起系统安装器失败，请重试", Toast.LENGTH_LONG).show();
         }
     }
 

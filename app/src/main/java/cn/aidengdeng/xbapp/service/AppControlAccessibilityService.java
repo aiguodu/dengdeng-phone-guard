@@ -1279,6 +1279,14 @@ public class AppControlAccessibilityService extends AccessibilityService {
                     && !text.contains("设备管理")) {
                 return null;
             }
+            // Allow Android's narrow "Install unknown apps" permission toggle for in-app self-update
+            if ((text.contains("安装未知应用") || text.contains("允许来自此来源的应用"))
+                    && !text.contains("卸载")
+                    && !text.contains("强行停止")
+                    && !text.contains("无障碍")
+                    && !text.contains("设备管理")) {
+                return null;
+            }
             // Allow in-place APK version updates in package installer, only block uninstall attempts
             if (isInstallerPkg) {
                 boolean isUninstall = text.contains("卸载")
